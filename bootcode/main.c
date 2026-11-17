@@ -96,9 +96,12 @@ static void halt_if_asked(void) {
 	CM_PLLC = CM_PASSWORD | CM_PLLC_DIGRST_SET | CM_PLLC_HOLDPER_SET | CM_PLLC_HOLDCORE2_SET |
 	          CM_PLLC_HOLDCORE1_SET | CM_PLLC_HOLDCORE0_SET;
 	A2W_PLLC_CTRL = A2W_PASSWORD | A2W_PLLC_CTRL_PWRDN_SET;
-	uint32_t low = 0;
+	printf("halt-diag: clocks switched, CM_VPUCTL %08X GP_FSEL0 %08X GP_LEV0 %08X\n", CM_VPUCTL, GP_FSEL0, GP_LEV0);
+	uint32_t low = 0, ticks = 0;
 	for (;;) {
 		udelay(10000);
+		if (++ticks % 1000 == 0) /* every 10 s */
+			printf("halt-diag: %u s, GP_LEV0 %08X\n", ticks / 100, GP_LEV0);
 		low = (GP_LEV0 & (1u << 3)) ? 0 : low + 1;
 		if (low >= 5) /* 50 ms low: not a glitch */
 			break;
