@@ -102,6 +102,11 @@ static void halt_if_asked(void) {
 		udelay(10000);
 		if (++ticks % 1000 == 0) /* every 10 s */
 			printf("halt-diag: %u s, GP_LEV0 %08X\n", ticks / 100, GP_LEV0);
+		if (ticks == 3000) { /* 30 s: drive GPIO3 low ourselves, as a person would */
+			printf("halt-diag: driving GPIO3 low now\n");
+			GP_CLR0 = 1u << 3;
+			GP_FSEL0 = (GP_FSEL0 & ~(7u << 9)) | (1u << 9); /* output */
+		}
 		low = (GP_LEV0 & (1u << 3)) ? 0 : low + 1;
 		if (low >= 5) /* 50 ms low: not a glitch */
 			break;
