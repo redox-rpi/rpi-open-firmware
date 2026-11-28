@@ -73,6 +73,8 @@
  *   temp           SoC temperature (rof #108) -> ok temp N mC, throttled F, ARM K kHz
  *   armmax M       top ARM clock for the mailbox in MHz, hex (258..578;
  *                  4B0 = 1200, the default; 578 = 1400) -> ok armmax
+ *   armsw L H N    switch the ARM clock between L and H MHz N times, as the
+ *                  governor does; relock times (all hex; rof #127) -> ok armsw
  *   boot64 [K [D]] load armstub8, kernel K and devicetree D from the FAT
  *                  partition and start the ARM in AArch64 -> ok boot64;
  *                  then only the mailbox is served (mbox.c), no return
@@ -521,6 +523,8 @@ static bool run(int argc, char **argv) {
 		i2c_read(a[0], a[1], a[2]);
 	} else if (!strcmp_s(c, "i2cw") && n == 3) {
 		i2c_write(a[0], a[1], a[2]);
+	} else if (!strcmp_s(c, "armsw") && n == 3 && a[2] > 0 && a[2] <= 100000) {
+		arm_switch_test(a[0], a[1], a[2]);
 	} else if (!strcmp_s(c, "armmax") && n == 1 && a[0] >= 600 && a[0] <= 1400) {
 		arm_max_mhz = a[0];
 		printf("ok armmax %u MHz\n", arm_max_mhz);
@@ -575,7 +579,7 @@ static bool run(int argc, char **argv) {
 	} else if (!strcmp_s(c, "diagdump") && n == 1) {
 		diag_dump(a[0]);
 	} else if ((!strcmp_s(c, "help") || !strcmp_s(c, "?")) && n == 0) {
-		printf("r A | w A V | s A M | c A M | d A N | l A N [C] | crc A N | g A [r0..r3] | chain A N [R] | arm [M] | sd | sdr L A N | ls | fl NAME A | i2cscan | i2cr A R N | i2cw A R V | exp | usbon | usb | eth [IP [F]] | dhcp [F] | tftp IP FILE ADDR [B [W]] | hdmi [RGB] | hdmistat | diag US(hex, 0 off) | diagdump N | bs | regs | vpuclk D | armmax M | temp | boot64 [K [DTB]] | reset | boot\n");
+		printf("r A | w A V | s A M | c A M | d A N | l A N [C] | crc A N | g A [r0..r3] | chain A N [R] | arm [M] | sd | sdr L A N | ls | fl NAME A | i2cscan | i2cr A R N | i2cw A R V | exp | usbon | usb | eth [IP [F]] | dhcp [F] | tftp IP FILE ADDR [B [W]] | hdmi [RGB] | hdmistat | diag US(hex, 0 off) | diagdump N | bs | regs | vpuclk D | armmax M | armsw L H N | temp | boot64 [K [DTB]] | reset | boot\n");
 		printf("ok\n");
 	} else {
 		drain_input();
