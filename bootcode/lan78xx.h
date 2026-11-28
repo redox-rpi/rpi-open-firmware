@@ -16,6 +16,7 @@
 
 bool lan78xx_start(const struct usb_dev *dev, uint32_t link_ms, uint32_t flags);
 const uint8_t *lan78xx_mac(void);
+void lan78xx_stop(void);
 int lan78xx_send(const void *frame, uint32_t len);
 int lan78xx_recv(void *buf, uint32_t max);
 bool lan78xx_check(uint32_t target_ip, uint32_t flags);

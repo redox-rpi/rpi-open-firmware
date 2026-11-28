@@ -193,6 +193,12 @@ void bootcode_main(uint32_t cpuid) {
 	watchdog_reset();
 #elif MONITOR
 	monitor(5);
+#elif BOOT && NETBOOT
+	/* the SD card only if the network boot fails (boot64, fat_mount) */
+	bs_start("bootcode " BUILD_ID, ", SDRAM ready", 10);
+	boot64(BOOT_KERNEL, NULL, 0);
+	printf("boot failed: see the line above; nothing else to try\n");
+	bs_fail("boot failed, see the serial line", 0);
 #elif BOOT
 	bs_start("bootcode " BUILD_ID, ", SDRAM ready", 10);
 	if (sd_init()) {
