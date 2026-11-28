@@ -92,7 +92,13 @@ static void arm_release_reset(void) {
 
 /* ARM clock: PLLB = 19.2 MHz * (48 + 0xeaaa8 / 2^20), about 939 MHz,
  * ARM channel / 2, so the cores run at about 470 MHz */
+static bool g_pllb_up;    /* arm_clock() ran */
+static bool g_arm_quiet;  /* arm_set_mhz: only failures on the serial line (armsw) */
+static uint32_t g_lock_us; /* the last relock time, 0 when it did not lock */
+static bool g_lock_changed;
+
 static void arm_clock(void) {
+	g_pllb_up = true;
 	A2W_XOSC_CTRL |= A2W_PASSWORD | A2W_XOSC_CTRL_PLLBEN_SET;
 	A2W_PLLB_FRAC = A2W_PASSWORD | 0xeaaa8;
 	A2W_PLLB_CTRL = A2W_PASSWORD | 48 | 0x1000;
@@ -144,24 +150,51 @@ uint32_t arm_khz(void) {
 	return (19200u * g_arm_ndiv + (((g_arm_frac >> 4) * 19200u) >> 16)) / g_arm_div;
 }
 
-static bool pllb_lock_wait(void) {
-	for (uint32_t i = 0; i < 10000; i++) {
-		if (CM_LOCK & CM_LOCK_FLOCKB_SET)
-			return true;
-		udelay(1);
+/* what PLLB is programmed to (arm_clock), apart from the rate in use */
+static uint32_t g_pll_ndiv = 48, g_pll_frac = 0xeaaa8;
+
+/*
+ * Wait for PLLB's lock (rof #127). After a new NDIV/FRAC, CM_LOCK may still
+ * show the old lock for a moment: first wait for FLOCKB to drop (at most
+ * 20 us, and at least 10 us in all), then for it to come back, then 20 us
+ * more before the caller releases the ARM channel. Returns the time in us,
+ * or 0 when PLLB did not lock within 10 ms.
+ */
+static uint32_t pllb_lock_wait(bool changed) {
+	uint32_t t0 = timer_us();
+	if (changed) {
+		while ((CM_LOCK & CM_LOCK_FLOCKB_SET) && timer_us() - t0 < 20u)
+			;
+		while (timer_us() - t0 < 10u)
+			;
 	}
-	return false;
+	while (!(CM_LOCK & CM_LOCK_FLOCKB_SET))
+		if (timer_us() - t0 > 10000u)
+			return 0;
+	udelay(20);
+	return timer_us() - t0;
 }
 
-/* PLLB to ndiv/frac and the ARM channel to div; the channel must be held */
-static void pllb_set(uint32_t ndiv, uint32_t frac, uint32_t div) {
-	A2W_PLLB_FRAC = A2W_PASSWORD | frac;
-	A2W_PLLB_CTRL = A2W_PASSWORD | 0x20000 | 0x1000 | ndiv;
+/*
+ * PLLB to ndiv/frac and the ARM channel to div; the channel must be held.
+ * PLLB is written only when ndiv or frac change: between 600 and 1200 MHz
+ * the VCO stays at 1200 MHz and only the channel divider changes, which
+ * needs no relock. True when PLLB was written.
+ */
+static bool pllb_set(uint32_t ndiv, uint32_t frac, uint32_t div) {
+	bool changed = ndiv != g_pll_ndiv || frac != g_pll_frac;
+	if (changed) {
+		A2W_PLLB_FRAC = A2W_PASSWORD | frac;
+		A2W_PLLB_CTRL = A2W_PASSWORD | 0x20000 | 0x1000 | ndiv;
+		g_pll_ndiv = ndiv;
+		g_pll_frac = frac;
+	}
 	if (div != g_arm_div) {
 		A2W_PLLB_ARM = A2W_PASSWORD | div;
 		CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET | CM_PLLB_LOADARM_SET;
 		CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET;
 	}
+	return changed;
 }
 
 uint32_t arm_set_mhz(uint32_t mhz) {
@@ -177,8 +210,9 @@ uint32_t arm_set_mhz(uint32_t mhz) {
 
 	CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET;
 	udelay(1);
-	pllb_set(ndiv, frac, div);
-	bool locked = pllb_lock_wait();
+	bool changed = pllb_set(ndiv, frac, div);
+	uint32_t lock_us = pllb_lock_wait(changed);
+	bool locked = lock_us != 0;
 	uint32_t lock_after = CM_LOCK;
 	if (locked) {
 		g_arm_ndiv = ndiv;
@@ -190,14 +224,50 @@ uint32_t arm_set_mhz(uint32_t mhz) {
 		A2W_PLLB_ARM = A2W_PASSWORD | g_arm_div;
 		CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET | CM_PLLB_LOADARM_SET;
 		CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET;
-		pllb_lock_wait();
+		pllb_lock_wait(true);
 	}
 	CM_PLLB = CM_PASSWORD;
-	printf("arm: clock %u MHz %s (ndiv %u frac %05X div %u), CM_LOCK %08X -> %08X, "
+	g_lock_us = lock_us;
+	g_lock_changed = changed;
+	if (g_arm_quiet && locked)
+		return arm_khz();
+	printf("arm: clock %u MHz %s (ndiv %u frac %05X div %u, %s %u us), CM_LOCK %08X -> %08X, "
 	       "CTRL %08X FRAC %08X ARM %08X, now %u kHz\n",
 	       mhz, locked ? "set" : "NOT LOCKED, old clock back", ndiv, frac, div,
-	       lock_before, lock_after, A2W_PLLB_CTRL, A2W_PLLB_FRAC, A2W_PLLB_ARM, arm_khz());
+	       changed ? "PLLB relocked in" : "divider only, held", lock_us, lock_before, lock_after,
+	       A2W_PLLB_CTRL, A2W_PLLB_FRAC, A2W_PLLB_ARM, arm_khz());
 	return arm_khz();
+}
+
+/*
+ * The monitor's armsw LO HI N (rof #127): switch between LO and HI MHz N
+ * times as the governor does, and sum up the relock times. PLLB is set up
+ * first if the ARM has not been started.
+ */
+void arm_switch_test(uint32_t lo, uint32_t hi, uint32_t n) {
+	if (!g_pllb_up)
+		arm_clock();
+	uint32_t fails = 0, relocks = 0, lmin = ~0u, lmax = 0, held = 0, hmax = 0;
+	g_arm_quiet = true;
+	for (uint32_t i = 0; i < 2 * n; i++) {
+		arm_set_mhz(i & 1 ? lo : hi);
+		if (!g_lock_us) {
+			fails++;
+		} else if (g_lock_changed) {
+			relocks++;
+			lmin = g_lock_us < lmin ? g_lock_us : lmin;
+			lmax = g_lock_us > lmax ? g_lock_us : lmax;
+		} else {
+			held++;
+			hmax = g_lock_us > hmax ? g_lock_us : hmax;
+		}
+	}
+	g_arm_quiet = false;
+	printf("armsw: %u switches %u/%u MHz: %u PLLB relocks (%u-%u us), %u divider only (held up to %u us), "
+	       "%u not locked; now %u kHz\n",
+	       2 * n, lo, hi, relocks, relocks ? lmin : 0, lmax, held, hmax, fails, arm_khz());
+	if (!fails)
+		printf("ok armsw\n");
 }
 
 /* one 16 MB window: ARM address arm -> bus address bus */
