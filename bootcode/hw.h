@@ -73,6 +73,7 @@ bool arm_start(bool aarch64);
 extern uint32_t arm_max_mhz;
 uint32_t arm_set_mhz(uint32_t mhz);
 uint32_t arm_khz(void);
+void arm_switch_test(uint32_t lo, uint32_t hi, uint32_t n);
 
 /* sd.c, fat.c (monitor builds): read the SD card and its FAT partition */
 struct sd_card { bool ready, high_capacity, wide; uint32_t mb; char name[6]; };
