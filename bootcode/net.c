@@ -252,7 +252,10 @@ void net_set_link(uint32_t flags) {
 static bool net_up(void) {
 	if (g_up)
 		return true;
-	if (!usb_probe_root())
+	usb_want(0x0424, 0x7800);
+	bool ok = usb_probe_root();
+	usb_want(0, 0);
+	if (!ok)
 		return false;
 	const struct usb_dev *dev = usb_find(0x0424, 0x7800);
 	if (!dev) {

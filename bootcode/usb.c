@@ -408,6 +408,19 @@ static int port_status(const struct usb_dev *hub, uint16_t port, uint32_t *st) {
  * a device and enumerate high-speed devices from address *next on. found
  * gets up to max devices; returns how many.
  */
+/*
+ * The device the scan is for (network boot: the Ethernet chip): once it is
+ * enumerated, the scan stops, so empty ports and other hubs cost no time
+ * (Test 720: 1.9 s of waiting after the LAN7800 was found). 0: scan all.
+ */
+static uint16_t g_want_vid, g_want_pid;
+static bool g_want_found;
+
+void usb_want(uint16_t vid, uint16_t pid) {
+	g_want_vid = vid;
+	g_want_pid = pid;
+}
+
 int usb_hub_scan(const struct usb_dev *hub, uint8_t *next, struct usb_dev *found, int max) {
 	int r = usb_set_config(hub, 1);
 	if (r < 0) {
@@ -431,7 +444,7 @@ int usb_hub_scan(const struct usb_dev *hub, uint8_t *next, struct usb_dev *found
 	 * power good for each port, as U-Boot's connect_timeout does. */
 	uint32_t t_good = timer_us();
 	int n = 0;
-	for (uint32_t p = 1; p <= nports && n < max; p++) {
+	for (uint32_t p = 1; p <= nports && n < max && !g_want_found; p++) {
 		uint32_t st = 0;
 		int r2;
 		while ((r2 = port_status(hub, (uint16_t)p, &st)) >= 0 && !(st & PORT_CONNECTION) &&
@@ -469,6 +482,11 @@ int usb_hub_scan(const struct usb_dev *hub, uint8_t *next, struct usb_dev *found
 			continue;
 		(*next)++;
 		n++;
+		if (g_want_vid && found[n - 1].vid == g_want_vid && found[n - 1].pid == g_want_pid) {
+			g_want_found = true;
+			printf("usb: %04X:%04X found, scan stopped\n", g_want_vid, g_want_pid);
+			break;
+		}
 		if (found[n - 1].cls == 9 && n < max) {
 			/* a hub behind the hub: on the 3B+ the LAN7515 has two levels,
 			 * the LAN7800 sits behind the second hub. Scan it too; max
@@ -487,6 +505,7 @@ static int g_ndevs;
 /* N1/N2 check: the device on the root port and, if it is a hub, the devices behind it */
 bool usb_probe_root(void) {
 	g_ndevs = 0;
+	g_want_found = false;
 	if (!usb_host_start())
 		return false;
 	if (!usb_enumerate(1, &g_devs[0]))
