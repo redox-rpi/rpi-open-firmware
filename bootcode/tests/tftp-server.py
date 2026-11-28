@@ -8,6 +8,7 @@ Serves files below ROOT on PORT (default 6969), one thread per transfer.
 Not for production: no write requests, no access control beyond ROOT.
 """
 import os
+import select
 import socket
 import struct
 import sys
@@ -29,7 +30,8 @@ def serve(root, req, peer, max_window):
             opts[parts[i].decode().lower()] = parts[i + 1].decode()
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.bind(("", 0))
-    s.settimeout(0.5)
+    # blocking sends; only the wait for an ACK times out (Test 719 C: a
+    # socket timeout also hit sendto when the send buffer was full)
     path = os.path.realpath(os.path.join(root, name.lstrip("/")))
     if not path.startswith(os.path.realpath(root) + os.sep) or not os.path.isfile(path):
         s.sendto(struct.pack("!HH", ERROR, 1) + b"file not found\0", peer)
@@ -51,6 +53,8 @@ def serve(root, req, peer, max_window):
 
     def wait_ack(expect_max):
         while True:
+            if not select.select([s], [], [], 0.5)[0]:
+                raise socket.timeout()
             pkt, src = s.recvfrom(1500)
             if src != peer or len(pkt) < 4:
                 continue
