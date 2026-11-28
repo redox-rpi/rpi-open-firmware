@@ -73,8 +73,15 @@ uint32_t crc32(const volatile uint8_t *p, uint32_t n) {
 static bool g_net;        /* the files come over TFTP */
 static uint32_t g_server; /* the TFTP server */
 static char g_prefix[40]; /* "1a2b3c4d/", the build's TFTP_DIR= and "/", or "" */
-#define TFTP_BLKSIZE 1468u
-#define TFTP_WINDOW 16u
+/* 8 KB blocks come as 6 IP fragments: one round trip per 8 KB with a
+ * lock-step server (tftpd-hpa), and the burst fits the LAN7800's 12 KB
+ * receive FIFO (#120) */
+#ifndef TFTP_BLKSIZE
+#define TFTP_BLKSIZE 8192u
+#endif
+#ifndef TFTP_WINDOW
+#define TFTP_WINDOW 1u
+#endif
 #ifndef TFTP_PORT
 #define TFTP_PORT 69u
 #endif
@@ -82,6 +89,9 @@ static char g_prefix[40]; /* "1a2b3c4d/", the build's TFTP_DIR= and "/", or "" *
 static bool net_start(void) {
 	bs_step(15, "network boot: ", "USB and Ethernet");
 	uint32_t t0 = timer_us();
+#if NET_GIGABIT
+	net_set_link(1u); /* ETH_GIGABIT: about 1.2 s more for the link, less time per block */
+#endif
 	if (!usb_power_on() || !net_dhcp())
 		return false;
 #ifdef TFTP_SERVER

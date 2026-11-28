@@ -45,7 +45,8 @@
  *   usb            DWC2 host: reset the root port, print the device there
  *                  and, for a hub, the high-speed devices behind it (after
  *                  usbon; network boot N1/N2, #116, #117) -> ok usb
- *   dhcp           eth up, then DHCP: our IP, mask, router (network boot N4, #119) -> ok dhcp
+ *   dhcp [F]       eth up (F 1: at 1000 Mbit), then DHCP: our IP, mask, router
+ *                  (network boot N4, #119) -> ok dhcp
  *   tftp IP[:P] FILE ADDR [B [W]]  TFTP FILE from server IP (dotted, port P
  *                  decimal, default 69) to ADDR,
  *                  blksize B (hex, default 5BC = 1468), window W (default 10 = 16);
@@ -399,17 +400,21 @@ static void cmd_sd(void) {
 		printf("ok sd %s %u MB %s, SH_CDIV %X\n", g_sd.name, g_sd.mb, g_sd.high_capacity ? "SDHC" : "SDSC", SH_CDIV);
 }
 
-/* dhcp | tftp IP FILE ADDR [BLKSIZE [WINDOW]] (network boot N4/N5, #119, #120) */
+/* dhcp [F] | tftp IP FILE ADDR [BLKSIZE [WINDOW]] (network boot N4/N5, #119, #120) */
 static void cmd_net(int argc, char **argv) {
 	if (!g_sdram_up) {
 		printf("err net: SDRAM not set up\n");
 		return;
 	}
 	if (!strcmp_s(argv[0], "dhcp")) {
-		if (argc == 1 && net_dhcp())
+		uint32_t f = 0;
+		if (argc > 2 || (argc == 2 && !parse_hex(argv[1], &f))) {
+			printf("err usage: dhcp [F] (F 1: link at 1000 Mbit, before the first dhcp)\n");
+			return;
+		}
+		net_set_link(f);
+		if (net_dhcp())
 			printf("ok dhcp\n");
-		else if (argc != 1)
-			printf("err usage: dhcp\n");
 		return;
 	}
 	bool ok = false;
@@ -570,7 +575,7 @@ static bool run(int argc, char **argv) {
 	} else if (!strcmp_s(c, "diagdump") && n == 1) {
 		diag_dump(a[0]);
 	} else if ((!strcmp_s(c, "help") || !strcmp_s(c, "?")) && n == 0) {
-		printf("r A | w A V | s A M | c A M | d A N | l A N [C] | crc A N | g A [r0..r3] | chain A N [R] | arm [M] | sd | sdr L A N | ls | fl NAME A | i2cscan | i2cr A R N | i2cw A R V | exp | usbon | usb | eth [IP [F]] | dhcp | tftp IP FILE ADDR [B [W]] | hdmi [RGB] | hdmistat | diag US(hex, 0 off) | diagdump N | bs | regs | vpuclk D | armmax M | temp | boot64 [K [DTB]] | reset | boot\n");
+		printf("r A | w A V | s A M | c A M | d A N | l A N [C] | crc A N | g A [r0..r3] | chain A N [R] | arm [M] | sd | sdr L A N | ls | fl NAME A | i2cscan | i2cr A R N | i2cw A R V | exp | usbon | usb | eth [IP [F]] | dhcp [F] | tftp IP FILE ADDR [B [W]] | hdmi [RGB] | hdmistat | diag US(hex, 0 off) | diagdump N | bs | regs | vpuclk D | armmax M | temp | boot64 [K [DTB]] | reset | boot\n");
 		printf("ok\n");
 	} else {
 		drain_input();
