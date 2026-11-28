@@ -97,6 +97,8 @@ static bool g_arm_quiet;  /* arm_set_mhz: only failures on the serial line (arms
 static uint32_t g_lock_us; /* the last relock time, 0 when it did not lock */
 static bool g_lock_changed;
 
+static uint32_t pllb_lock_wait(bool changed);
+
 static void arm_clock(void) {
 	g_pllb_up = true;
 	A2W_XOSC_CTRL |= A2W_PASSWORD | A2W_XOSC_CTRL_PLLBEN_SET;
@@ -126,8 +128,15 @@ static void arm_clock(void) {
 	A2W_PLLB_ARM = A2W_PASSWORD | 2;
 	CM_PLLB = CM_PASSWORD | CM_PLLB_DIGRST_SET | CM_PLLB_ANARST_SET | CM_PLLB_HOLDARM_SET | CM_PLLB_LOADARM_SET;
 	CM_PLLB = CM_PASSWORD | CM_PLLB_DIGRST_SET | CM_PLLB_ANARST_SET | CM_PLLB_HOLDARM_SET;
+	CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET;
+	/* the channel stays held until PLLB has locked (#127) */
+	uint32_t us = pllb_lock_wait(true);
 	CM_PLLB = CM_PASSWORD;
 	CM_ARMCTL = CM_PASSWORD | 4 | CM_ARMCTL_ENAB_SET; /* source 4 = PLLB ARM */
+	if (us)
+		printf("arm: PLLB locked in %u us\n", us);
+	else
+		printf("err arm: PLLB not locked after 10 ms (CM_LOCK %08X)\n", CM_LOCK);
 }
 
 /*
@@ -154,25 +163,37 @@ uint32_t arm_khz(void) {
 static uint32_t g_pll_ndiv = 48, g_pll_frac = 0xeaaa8;
 
 /*
- * Wait for PLLB's lock (rof #127). After a new NDIV/FRAC, CM_LOCK may still
- * show the old lock for a moment: first wait for FLOCKB to drop (at most
- * 20 us, and at least 10 us in all), then for it to come back, then 20 us
- * more before the caller releases the ARM channel. Returns the time in us,
- * or 0 when PLLB did not lock within 10 ms.
+ * Wait for PLLB's lock (rof #127). CM_LOCK has a raw lock bit (LOCKB) and a
+ * filtered one (FLOCKB). Test 723: after a new NDIV, FLOCKB stayed set
+ * while LOCKB dropped, so waiting for FLOCKB released the ARM channel on
+ * an unlocked PLL, and Redox hung. So after a change: wait up to 20 us for
+ * LOCKB to drop, then until LOCKB has been set for 20 us without a break
+ * (and FLOCKB too). Returns the time in us, or 0 when PLLB did not lock
+ * within 10 ms.
  */
 static uint32_t pllb_lock_wait(bool changed) {
 	uint32_t t0 = timer_us();
-	if (changed) {
-		while ((CM_LOCK & CM_LOCK_FLOCKB_SET) && timer_us() - t0 < 20u)
+	if (changed)
+		while ((CM_LOCK & CM_LOCK_LOCKB_SET) && timer_us() - t0 < 20u)
 			;
-		while (timer_us() - t0 < 10u)
-			;
-	}
-	while (!(CM_LOCK & CM_LOCK_FLOCKB_SET))
-		if (timer_us() - t0 > 10000u)
+	uint32_t since = 0;
+	bool held = false;
+	for (;;) {
+		uint32_t now = timer_us();
+		if ((CM_LOCK & (CM_LOCK_LOCKB_SET | CM_LOCK_FLOCKB_SET)) ==
+		    (CM_LOCK_LOCKB_SET | CM_LOCK_FLOCKB_SET)) {
+			if (!held) {
+				held = true;
+				since = now;
+			} else if (now - since >= 20u) {
+				return now - t0;
+			}
+		} else {
+			held = false;
+		}
+		if (now - t0 > 10000u)
 			return 0;
-	udelay(20);
-	return timer_us() - t0;
+	}
 }
 
 /*
