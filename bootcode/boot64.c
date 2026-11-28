@@ -100,6 +100,8 @@ static bool net_start(void) {
 	 */
 #if NET_PHY_RESET
 	net_set_link(0);
+#elif NET_NO_LRST
+	net_set_link(ETH_NO_PHY | ETH_NO_LRST); /* test: does the lite reset restart the PHY? */
 #else
 	net_set_link(ETH_NO_PHY);
 #endif

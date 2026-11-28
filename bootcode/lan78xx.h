@@ -13,6 +13,7 @@
 #define ETH_GIGABIT 1u  /* also advertise 1000 Mbit */
 #define ETH_NO_PHY 2u   /* no PHY reset, no autonegotiation restart */
 #define ETH_NO_SLEEP 4u /* poll the link back to back, no 10 ms pauses */
+#define ETH_NO_LRST 8u  /* no lite reset: the chip is fresh from its reset pin (Test 721) */
 
 bool lan78xx_start(const struct usb_dev *dev, uint32_t link_ms, uint32_t flags);
 const uint8_t *lan78xx_mac(void);

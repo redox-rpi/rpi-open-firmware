@@ -47,6 +47,8 @@ TFTP_WINDOW ?=
 # NET_PHY_RESET=1 (with NETBOOT=1): reset the PHY and negotiate 100 Mbit
 # again, instead of keeping the negotiation that started at power-on
 NET_PHY_RESET ?= 0
+# NET_NO_LRST=1 (with NETBOOT=1, test): keep the PHY and skip the LAN7800 lite reset
+NET_NO_LRST ?= 0
 # LOAD_CRC=1: the CRC-32 of every loaded file on the serial line (kernel,
 # devicetree, armstub; it costs about 0.5 s for kernel8.img, #44), and of
 # the initramfs (tests of the SD reads, #34; about 1 s per 10 MB on the VPU)
@@ -95,7 +97,7 @@ endif
 ifneq ($(TFTP_WINDOW),)
 CFLAGS += -DTFTP_WINDOW=$(TFTP_WINDOW)u
 endif
-CFLAGS += -DNET_PHY_RESET=$(NET_PHY_RESET)
+CFLAGS += -DNET_PHY_RESET=$(NET_PHY_RESET) -DNET_NO_LRST=$(NET_NO_LRST)
 endif
 ifneq ($(KERNEL),)
 CFLAGS += -DBOOT_KERNEL='"$(KERNEL)"'

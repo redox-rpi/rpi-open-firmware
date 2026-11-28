@@ -151,9 +151,12 @@ bool lan78xx_start(const struct usb_dev *dev, uint32_t link_ms, uint32_t flags) 
 	}
 	g_tog_in = g_tog_out = 0; /* DATA0 after SET_CONFIGURATION */
 	uint32_t id = 0, v = 0;
-	int r = reg_write(HW_CFG, HW_CFG_LRST);
-	if (r == 0)
-		r = reg_wait(HW_CFG, HW_CFG_LRST, false, 1000);
+	int r = 0;
+	if (!(flags & ETH_NO_LRST)) {
+		r = reg_write(HW_CFG, HW_CFG_LRST);
+		if (r == 0)
+			r = reg_wait(HW_CFG, HW_CFG_LRST, false, 1000);
+	}
 	if (r == 0 && !(flags & ETH_NO_PHY)) {
 		r = reg_read(PMT_CTL, &v);
 		if (r == 0)
