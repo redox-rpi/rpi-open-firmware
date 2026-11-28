@@ -28,7 +28,7 @@ void *memset(void *dst, int c, size_t n);
 #define PORT_DHCP_C 68u
 
 static uint8_t g_mac[6];
-static uint32_t g_ip, g_mask, g_router, g_dhcp_server, g_next_server;
+static uint32_t g_ip, g_mask, g_router, g_dhcp_server, g_next_server, g_tftp_opt;
 static bool g_up;
 static uint16_t g_ip_id;
 static uint32_t g_arp_ip; /* the last ARP reply */
@@ -185,6 +185,15 @@ static bool net_up(void) {
 	return true;
 }
 
+/* before the kernel starts: the LAN7800 and the USB as after power-on */
+void net_stop(void) {
+	if (g_up)
+		lan78xx_stop();
+	usb_host_stop();
+	g_up = false;
+	g_ip = 0;
+}
+
 /* ---- DHCP (RFC 2131) ---- */
 
 static uint32_t dhcp_build(uint32_t xid, uint32_t type, uint32_t req_ip, uint32_t server) {
@@ -216,7 +225,7 @@ static bool dhcp_wait(uint32_t xid, uint32_t want, uint32_t us, uint32_t *yiaddr
 		const uint8_t *d = g_udp_data;
 		if (d[0] != 2 || be32(d + 4) != xid || be32(d + 236) != 0x63825363)
 			continue;
-		uint32_t type = 0, mask = 0, router = 0, server = 0;
+		uint32_t type = 0, mask = 0, router = 0, server = 0, tftp = 0;
 		for (uint32_t i = 240; i + 1 < g_udp_len && d[i] != 255;) {
 			if (d[i] == 0) {
 				i++;
@@ -234,6 +243,15 @@ static bool dhcp_wait(uint32_t xid, uint32_t want, uint32_t us, uint32_t *yiaddr
 				router = be32(v);
 			else if (c == 54 && l >= 4)
 				server = be32(v);
+			else if (c == 66 && l >= 7 && l <= 15) { /* TFTP server name: only a dotted IP */
+				char n[16];
+				bool ok = false;
+				memcpy(n, v, l);
+				n[l] = 0;
+				tftp = net_parse_ip(n, &ok);
+				if (!ok)
+					tftp = 0;
+			}
 			i += 2 + l;
 		}
 		uint32_t yi = be32(d + 16);
@@ -244,6 +262,7 @@ static bool dhcp_wait(uint32_t xid, uint32_t want, uint32_t us, uint32_t *yiaddr
 		g_router = router;
 		g_dhcp_server = server;
 		g_next_server = be32(d + 20);
+		g_tftp_opt = tftp;
 		return true;
 	}
 	return false;
@@ -283,7 +302,15 @@ bool net_dhcp(void) {
 	return false;
 }
 
+/* the server to boot from: the DHCP reply's TFTP server (option 66, as an
+ * IP), else its next server, else the DHCP server */
+uint32_t net_boot_server(void) {
+	return g_tftp_opt ? g_tftp_opt : g_next_server ? g_next_server : g_dhcp_server;
+}
+
 /* ---- TFTP ---- */
+
+void (*g_tftp_progress)(uint32_t done, uint32_t total);
 
 #define TFTP_RRQ 1u
 #define TFTP_DATA 3u
@@ -388,6 +415,8 @@ int net_tftp(uint32_t server, uint32_t port, const char *file, uint8_t *dst, uin
 		const uint8_t *p = g_udp_data;
 		uint32_t op = be16(p);
 		if (op == TFTP_ERROR) {
+			if (be16(p + 2) == 1)
+				return -2; /* file not found: the caller says whether that is an error */
 			printf("err tftp: server error %u: %s\n", be16(p + 2), g_udp_len > 4 ? (const char *)p + 4 : "");
 			return -1;
 		}
@@ -443,6 +472,8 @@ int net_tftp(uint32_t server, uint32_t port, const char *file, uint8_t *dst, uin
 		memcpy(dst + bytes, p + 4, len);
 		bytes += len;
 		got++;
+		if (g_tftp_progress && tsize)
+			g_tftp_progress(bytes, tsize);
 		in_win++;
 		done = len < blk;
 		if (done || in_win >= win) {
@@ -455,9 +486,13 @@ int net_tftp(uint32_t server, uint32_t port, const char *file, uint8_t *dst, uin
 	uint32_t us = timer_us() - t0;
 	uint32_t kbps = us ? (uint32_t)(((uint64_t)bytes * 1000u) / us) : 0; /* KB/s, 1 KB = 1000 B */
 	printf("tftp: %s: %u bytes (tsize %u) in %u ms, %u.%02u MB/s, blksize %u, window %u, "
-	       "%u timeouts, %u out of order, crc32 %08X\n",
-	       file, bytes, tsize, us / 1000u, kbps / 1000u, (kbps % 1000u) / 10u, blk, win, resend, dup,
-	       crc32(dst, bytes));
+	       "%u timeouts, %u out of order",
+	       file, bytes, tsize, us / 1000u, kbps / 1000u, (kbps % 1000u) / 10u, blk, win, resend, dup);
+#if MONITOR || LOAD_CRC
+	/* bit by bit: about 1 s per 10 MB, so only in test builds */
+	printf(", crc32 %08X", crc32(dst, bytes));
+#endif
+	printf("\n");
 	return (int)bytes;
 }
 

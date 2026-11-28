@@ -137,6 +137,12 @@ const uint8_t *lan78xx_mac(void) {
  * Bring up the LAN7800 found by usb_probe_root(): reset, MAC address, PHY
  * autonegotiation, link, then the TX and RX paths. Prints one line per step.
  */
+/* a lite reset before the handover: the chip as after power-on (MAC, PHY, FIFOs) */
+void lan78xx_stop(void) {
+	if (reg_write(HW_CFG, HW_CFG_LRST) == 0)
+		reg_wait(HW_CFG, HW_CFG_LRST, false, 1000);
+}
+
 bool lan78xx_start(const struct usb_dev *dev, uint32_t link_ms, uint32_t flags) {
 	g_ep0 = dev->ep0;
 	if (!usb_bulk_endpoints(dev, &g_in, &g_out)) {

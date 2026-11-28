@@ -429,6 +429,8 @@ static void cmd_net(int argc, char **argv) {
 		return;
 	}
 	int n = net_tftp(ip, port, argv[2], (uint8_t *)addr, 0x4000000u, blk, win);
+	if (n == -2)
+		printf("err tftp: the server has no file %s\n", argv[2]);
 	if (n >= 0)
 		printf("ok tftp %08X\n", (uint32_t)n);
 }

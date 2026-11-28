@@ -498,6 +498,16 @@ bool usb_probe_root(void) {
 	return true;
 }
 
+/*
+ * The handover to the kernel, as U-Boot's dwc2_uninit_common(): the root
+ * port held in reset, so the hubs and devices behind it lose their
+ * addresses and the kernel's driver enumerates them from the start.
+ */
+void usb_host_stop(void) {
+	HPRT0 = (HPRT0 & ~HPRT0_W1C) | HPRT0_RST;
+	g_ndevs = 0;
+}
+
 /* a device found by the last usb_probe_root(), or 0 */
 const struct usb_dev *usb_find(uint16_t vid, uint16_t pid) {
 	for (int i = 0; i < g_ndevs; i++)
