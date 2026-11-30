@@ -57,14 +57,20 @@ Redox cannot go through the script yet (it needs a redox-rpi change that is
 not on main), the card is made by hand the same way. Its report then says
 what differs. The same way means:
 
-- **Redox:** `scripts/build-image.sh --release-netboot` with
-  `--experiment quiet-boot`, then `scripts/console-image.sh --minimal`:
-  no network, sound, desktop or developer tools.
-- **Root:** in the initramfs (live disk), as on v0.1.0. A card with the
-  root on the card (redox-rpi#623) loads a much smaller initramfs and starts
-  a new series.
-- **`config.txt` and `cmdline.txt`:** as the script writes them, with
-  `gpu_mem=16`, `boot_title=...` and `quiet RPI_FB=1280x720`.
+- **Redox:** the board's image with the minimal initfs (redox-rpi#642:
+  the initfs holds only what mounting the root needs, about 10 MiB), for
+  the Zero 2 W `scripts/build-image.sh --zero2w --experiment quiet-boot
+  --no-test-experiments`.
+- **Root:** on the card, not in the initramfs: `scripts/make-sdcard.sh
+  --direct --card-root` (p1 boot, p2 root, p3 data). The firmware then
+  reads only the small initfs. The v0.1.0 value below had the root in a
+  41-48 MiB initramfs and belongs to the earlier series.
+- **`config.txt` and `cmdline.txt`:** `config.txt` as the release card's,
+  with `gpu_mem=16` and `boot_title=...`; `cmdline.txt` is
+  `quiet RPI_FB=1280x720` followed by the root's `REDOXFS_UUID=...` and
+  `REDOXFS_BLOCK=...` words.
+- **Firmware files:** only our `bootcode.bin` on the FAT, no `start*.elf`
+  or `fixup*.dat`.
 - **Firmware:** our release build (`BOOT=1 HDMI=1`), with its banner in the
   report.
 
