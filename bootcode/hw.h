@@ -48,14 +48,32 @@ int vprintf(const char *fmt, va_list ap);
 /* sdram.c */
 enum ram_size { RAM_1GB, RAM_512MB, RAM_256MB, RAM_128MB, RAM_UNKNOWN };
 extern enum ram_size g_ram_size;
-/* memory split (#29): the ARM gets 0 .. g_arm_mem, the VideoCore the
- * last VC_MEM bytes of the SDRAM (boot screen panel, the ARM's
- * framebuffer). sdram_init() sets both from the size it detects; until
- * then (and in the resim tests) they are the 1 GB values. */
-#define VC_MEM 0x2000000u /* 32 MB */
+/* memory split (#29, #135): the ARM gets 0 .. g_arm_mem, the VideoCore
+ * the rest of the SDRAM, VC_MEM unless config.txt sets gpu_mem=.
+ * sdram_init() sets both from the size it detects; until then (and in the
+ * resim tests) they are the 1 GB values.
+ *
+ * The VideoCore part, from g_arm_mem up:
+ *   diag.c's ring (1 MB, the ARM reads it), then the ARM's framebuffer
+ *   (mbox.c) up to the end of what the ARM can address (0x3f000000 on a
+ *   1 GB board) or up to the scratch MB, whichever is lower.
+ * The scratch MB is the last MB of the SDRAM, the same whatever the split
+ * (so the split can change after config.txt is read): the boot screen
+ * panel and its DMA block, the USB DMA buffers. Only the VPU, the HVS and
+ * the USB DMA use it; on a 1 GB board the ARM cannot even see it. */
+#define VC_MEM 0x2000000u        /* 32 MB, the default (gpu_mem=32) */
+#define VC_MEM_MIN 0x800000u     /* gpu_mem=8: scratch, diag ring, 6 MB framebuffer */
+#define VC_MEM_MAX 0x10000000u   /* gpu_mem=256 */
+#define ARM_VISIBLE_TOP 0x3f000000u /* the ARM's peripherals start here */
+#define VC_VISIBLE_MIN 0xa00000u /* 10 MB the ARM sees, as start.elf leaves on 1 GB */
+#define VC_SCRATCH (g_ram_bytes - 0x100000u)
+#define VC_DIAG g_arm_mem        /* diag.c's ring, 1 MB */
+#define VC_FB (g_arm_mem + 0x100000u) /* the ARM's framebuffer */
 extern uint32_t g_ram_bytes, g_arm_mem;
 void sdram_init(void);
 void sdram_size_kept(void); /* SDRAM already up: the size from SD_SB */
+uint32_t sdram_set_gpu_mem(uint32_t mb); /* the new split from gpu_mem= (MB); returns the MB used */
+uint32_t vc_fb_max(void);   /* bytes the ARM's framebuffer may take */
 
 /* monitor.c: test builds only (MONITOR=1), never in a release;
  * CHAIN_IMAGE=1 for the boot selector build (Makefile CHAIN_IMAGE=path) */
@@ -118,6 +136,8 @@ struct boot_cfg {
 	char overlay[CFG_OVERLAYS][32];
 	uint32_t n_overlays, unknown_filters;
 	uint32_t temp_limit; /* temp_limit= in C, 0 = not set (#108) */
+	/* gpu_mem=, gpu_mem_512=, gpu_mem_1024= in MB, 0 = not set (#135) */
+	uint32_t gpu_mem, gpu_mem_512, gpu_mem_1024;
 };
 void cfg_defaults(struct boot_cfg *c);
 void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board_type, uint32_t lev0, uint32_t lev1);
@@ -188,8 +208,8 @@ void hdmi_status(void);
 
 /* bootscreen.c (HDMI=1 builds): title, progress bar and boot steps on HDMI
  * until the ARM shows its own framebuffer (#430). The panel lies at the
- * start of the VideoCore's memory, below the ARM's framebuffer (mbox.c). */
-#define BS_BASE MBOX_ARM_MEM_SIZE
+ * start of the scratch MB (VC_SCRATCH), which the split does not move. */
+#define BS_BASE VC_SCRATCH
 #define BS_W 640u
 #define BS_H 160u
 #if HDMI

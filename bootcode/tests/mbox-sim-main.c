@@ -68,6 +68,7 @@ uint32_t thermal_set_arm_mhz(uint32_t mhz) {
 
 /* sdram.c is not linked: the 1 GB split, as before sdram_init() */
 uint32_t g_ram_bytes = 0x40000000u, g_arm_mem = 0x40000000u - VC_MEM;
+uint32_t vc_fb_max(void) { return 0xf00000u; } /* sdram.c on 1 GB with gpu_mem=32 */
 
 int main(void) {
 	*(volatile uint32_t *)0x7e200004u = 2u << 12; /* GPFSEL1: GPIO 14 alt 5 */

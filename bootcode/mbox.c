@@ -231,10 +231,12 @@ static uint32_t g_power[POWER_DEVICES];
  * sets up no video without tag 0x40003 (Pi test 391: "Could not query
  * display resolution"), so the Redox bootloader gets no GOP output: no
  * menu, no env editor, no FRAMEBUFFER_* for vesad. It sits in the
- * VideoCore's part of the memory, above MBOX_ARM_MEM_SIZE.
+ * VideoCore's part of the memory, above MBOX_ARM_MEM_SIZE, and takes at
+ * most vc_fb_max() bytes (hw.h; gpu_mem= in config.txt, #135). A size
+ * that does not fit is refused as start.elf does: the set tags keep the
+ * old value, and allocate answers base 0, size 0.
  */
-#define FB_BASE (MBOX_ARM_MEM_SIZE + 0x400000u)
-#define FB_MAX 0xc00000u /* 12 MB, below the end of the SDRAM (VC_MEM is 32 MB) */
+#define FB_BASE VC_FB
 
 /* with HDMI (#442) the physical size is the screen's: 1920x1080 */
 #if HDMI
@@ -278,7 +280,7 @@ static uint32_t fb_pitch(void) { return g_fb.vw * ((g_fb.depth + 7) / 8); }
 
 static bool fb_fits(uint32_t vw, uint32_t vh, uint32_t depth) {
 	return vw && vh && vw <= 4096 && vh <= 4096 && (depth == 8 || depth == 16 || depth == 24 || depth == 32) &&
-	       vw * ((depth + 7) / 8) * vh <= FB_MAX;
+	       vw * ((depth + 7) / 8) * vh <= vc_fb_max();
 }
 
 /* ---- tags ---- */
@@ -433,6 +435,12 @@ static bool handle(volatile struct tag *t) {
 
 	/* framebuffer (see g_fb) */
 	case 0x00040001: /* allocate: alignment -> bus base, size */
+		if (!fb_fits(g_fb.vw, g_fb.vh, g_fb.depth)) {
+			/* too small a gpu_mem= for this size, or none at all (#135) */
+			r[0] = r[1] = 0;
+			reply(t, r, 8);
+			return true;
+		}
 		g_fb.allocated = true;
 		FB_CHANGED();
 		r[0] = 0xc0000000u | FB_BASE;

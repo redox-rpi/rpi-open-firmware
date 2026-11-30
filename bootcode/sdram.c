@@ -317,12 +317,50 @@ static void selftest(void) {
 	     mb, 2 * mb / 64, timer_us() - start);
 }
 
-/* the split from g_ram_size (#29) */
-static void set_split(void) {
+/* the end of the SDRAM the ARM can address: on 1 GB its peripherals
+ * start at 0x3f000000 and hide the last 16 MB */
+static uint32_t arm_visible_top(void) {
+	return g_ram_bytes < ARM_VISIBLE_TOP ? g_ram_bytes : ARM_VISIBLE_TOP;
+}
+
+/*
+ * The split for a VideoCore part of vc bytes (#29, #135). As start.elf,
+ * the VideoCore keeps at least VC_VISIBLE_MIN that the ARM can address
+ * (diag ring and a framebuffer up to 1920x1200): on a 1 GB board
+ * gpu_mem=16 gives the ARM 998 MB, not 1008 MB (Pi test with start.elf:
+ * "ARM memory 998 MiB, VideoCore 16 MiB"). Where the ARM sees the whole
+ * SDRAM (512 MB), the scratch MB at the end must stay out of its part.
+ */
+static void set_split(uint32_t vc) {
+	uint32_t top = arm_visible_top();
+	g_arm_mem = g_ram_bytes - vc;
+	if (top < g_ram_bytes && g_arm_mem > top - VC_VISIBLE_MIN)
+		g_arm_mem = top - VC_VISIBLE_MIN;
+	logf("memory split: ARM 0-%08X, VideoCore %08X-%08X\n", g_arm_mem, g_arm_mem, g_ram_bytes);
+}
+
+static void set_size(void) {
 	static const uint32_t size_mb[] = { 1024, 512, 256, 128 };
 	g_ram_bytes = size_mb[g_ram_size] << 20;
-	g_arm_mem = g_ram_bytes - VC_MEM;
-	logf("memory split: ARM 0-%08X, VideoCore %08X-%08X\n", g_arm_mem, g_arm_mem, g_ram_bytes);
+	set_split(VC_MEM);
+}
+
+uint32_t sdram_set_gpu_mem(uint32_t mb) {
+	uint32_t vc = mb << 20;
+	if (mb > VC_MEM_MAX >> 20 || vc > g_ram_bytes / 2)
+		vc = VC_MEM_MAX < g_ram_bytes / 2 ? VC_MEM_MAX : g_ram_bytes / 2;
+	if (vc < VC_MEM_MIN)
+		vc = VC_MEM_MIN;
+	set_split(vc);
+	return (g_ram_bytes - g_arm_mem) >> 20;
+}
+
+/* the framebuffer from VC_FB up to what the ARM sees or the scratch MB */
+uint32_t vc_fb_max(void) {
+	uint32_t end = arm_visible_top();
+	if (end > VC_SCRATCH)
+		end = VC_SCRATCH;
+	return end > VC_FB ? end - VC_FB : 0;
 }
 
 void sdram_init(void) {
@@ -385,7 +423,7 @@ void sdram_init(void) {
 
 	reset_with_timing(&timings);
 	selftest();
-	set_split();
+	set_size();
 }
 
 /*
@@ -404,5 +442,5 @@ void sdram_size_kept(void) {
 	     g_ram_size == RAM_UNKNOWN ? "size unknown, 1 GB assumed" : size_name[g_ram_size]);
 	if (g_ram_size == RAM_UNKNOWN)
 		g_ram_size = RAM_1GB;
-	set_split();
+	set_size();
 }
