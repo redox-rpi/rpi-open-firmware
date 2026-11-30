@@ -151,9 +151,12 @@ bool lan78xx_start(const struct usb_dev *dev, uint32_t link_ms, uint32_t flags) 
 	}
 	g_tog_in = g_tog_out = 0; /* DATA0 after SET_CONFIGURATION */
 	uint32_t id = 0, v = 0;
-	int r = reg_write(HW_CFG, HW_CFG_LRST);
-	if (r == 0)
-		r = reg_wait(HW_CFG, HW_CFG_LRST, false, 1000);
+	int r = 0;
+	if (!(flags & ETH_NO_LRST)) {
+		r = reg_write(HW_CFG, HW_CFG_LRST);
+		if (r == 0)
+			r = reg_wait(HW_CFG, HW_CFG_LRST, false, 1000);
+	}
 	if (r == 0 && !(flags & ETH_NO_PHY)) {
 		r = reg_read(PMT_CTL, &v);
 		if (r == 0)
@@ -206,8 +209,8 @@ bool lan78xx_start(const struct usb_dev *dev, uint32_t link_ms, uint32_t flags) 
 			mdio_write(MII_CTRL1000, flags & ETH_GIGABIT ? (uint32_t)c | 0x300u : (uint32_t)c & ~0x300u);
 		w = mdio_write(MII_BMCR, BMCR_ANENABLE | BMCR_ANRESTART);
 	}
-	printf("eth: PHY %04X:%04X, autonegotiation restarted (%d), flags %X\n", mdio_read(2) & 0xffff,
-	       mdio_read(3) & 0xffff, w, flags);
+	printf("eth: PHY %04X:%04X, autonegotiation %s (%d), flags %X\n", mdio_read(2) & 0xffff,
+	       mdio_read(3) & 0xffff, flags & ETH_NO_PHY ? "kept from power-on" : "restarted", w, flags);
 	uint32_t t0 = timer_us();
 	int bmsr = 0, last = -1;
 	do {

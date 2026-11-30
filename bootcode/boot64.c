@@ -8,6 +8,7 @@
 #include "hw.h"
 #include "armstub8-builtin.h"
 #if NETBOOT
+#include "lan78xx.h"
 #include "net.h"
 #endif
 
@@ -89,8 +90,20 @@ static char g_prefix[40]; /* "1a2b3c4d/", the build's TFTP_DIR= and "/", or "" *
 static bool net_start(void) {
 	bs_step(15, "network boot: ", "USB and Ethernet");
 	uint32_t t0 = timer_us();
-#if NET_GIGABIT
-	net_set_link(1u); /* ETH_GIGABIT: about 1.2 s more for the link, less time per block */
+	/*
+	 * usb_power_on() pulses the LAN7800's reset, and its PHY starts to
+	 * negotiate right away, advertising every mode. Keep that (ETH_NO_PHY)
+	 * instead of a PHY reset and a restart: the link is then up about when
+	 * USB has found the chip, usually at 1000 Mbit, which also loads
+	 * faster (Test 720: 14 against 9.5 MB/s). NET_PHY_RESET=1: the old
+	 * way, a restart at 100 Mbit.
+	 */
+#if NET_PHY_RESET
+	net_set_link(0);
+#elif NET_NO_LRST
+	net_set_link(ETH_NO_PHY | ETH_NO_LRST); /* test: does the lite reset restart the PHY? */
+#else
+	net_set_link(ETH_NO_PHY);
 #endif
 	if (!usb_power_on() || !net_dhcp())
 		return false;
