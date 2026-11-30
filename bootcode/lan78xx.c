@@ -265,23 +265,34 @@ int lan78xx_send(const void *frame, uint32_t len) {
  * One receive try: the frame's length (copied to buf, at most max bytes),
  * 0 if none is waiting, or a negative error.
  */
-int lan78xx_recv(void *buf, uint32_t max) {
-	static uint8_t b[2048];
-	int n = usb_bulk_in_try(&g_in, &g_tog_in, b, sizeof b);
+/* one frame, left in the USB DMA buffer: *frame points at it until the next
+ * receive (no copy, #120); the length, 0 for none, below 0 on an error */
+int lan78xx_recv_ref(const uint8_t **frame) {
+	int n = usb_bulk_in_try(&g_in, &g_tog_in, 0, 2048);
 	if (n <= 0)
 		return n;
 	if ((uint32_t)n < RX_HDR)
 		return -9;
+	const uint8_t *b = usb_dma_in();
 	uint32_t a = (uint32_t)(b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24);
 	uint32_t len = a & 0x3fffu;
 	if (a & RX_CMD_A_RXE)
 		return -10;
 	if (len > (uint32_t)n - RX_HDR)
 		return -9;
-	if (len > max)
-		len = max;
-	memcpy(buf, b + RX_HDR, len);
+	*frame = b + RX_HDR;
 	return (int)len;
+}
+
+int lan78xx_recv(void *buf, uint32_t max) {
+	const uint8_t *f;
+	int n = lan78xx_recv_ref(&f);
+	if (n <= 0)
+		return n;
+	if ((uint32_t)n > max)
+		n = (int)max;
+	memcpy(buf, f, (uint32_t)n);
+	return n;
 }
 
 /*

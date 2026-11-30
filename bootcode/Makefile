@@ -41,6 +41,11 @@ TFTP_SERVER ?=
 TFTP_DIR ?=
 # TFTP_PORT=n (with NETBOOT=1): the server's port, not 69 (test servers)
 TFTP_PORT ?=
+# TFTP_BLKSIZE=n, TFTP_WINDOW=n (with NETBOOT=1): other than 8192 and 1
+TFTP_BLKSIZE ?=
+TFTP_WINDOW ?=
+# NET_GIGABIT=1 (with NETBOOT=1): the link at 1000 Mbit, not 100
+NET_GIGABIT ?= 0
 # LOAD_CRC=1: the CRC-32 of every loaded file on the serial line (kernel,
 # devicetree, armstub; it costs about 0.5 s for kernel8.img, #44), and of
 # the initramfs (tests of the SD reads, #34; about 1 s per 10 MB on the VPU)
@@ -83,6 +88,13 @@ endif
 ifneq ($(TFTP_PORT),)
 CFLAGS += -DTFTP_PORT=$(TFTP_PORT)u
 endif
+ifneq ($(TFTP_BLKSIZE),)
+CFLAGS += -DTFTP_BLKSIZE=$(TFTP_BLKSIZE)u
+endif
+ifneq ($(TFTP_WINDOW),)
+CFLAGS += -DTFTP_WINDOW=$(TFTP_WINDOW)u
+endif
+CFLAGS += -DNET_GIGABIT=$(NET_GIGABIT)
 endif
 ifneq ($(KERNEL),)
 CFLAGS += -DBOOT_KERNEL='"$(KERNEL)"'

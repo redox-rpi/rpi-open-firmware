@@ -13,6 +13,7 @@ int net_tftp(uint32_t server, uint32_t port, const char *file, uint8_t *dst, uin
              uint32_t window);
 uint32_t net_parse_ip(const char *s, bool *ok);
 uint32_t net_boot_server(void);
+void net_set_link(uint32_t flags);
 void net_stop(void);
 /* net_tftp returns the size, -2 when the server has no such file, -1 on other errors */
 /* called by net_tftp after each block when set and the server sent tsize (bytes done, file size) */

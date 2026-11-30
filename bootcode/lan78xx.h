@@ -19,6 +19,7 @@ const uint8_t *lan78xx_mac(void);
 void lan78xx_stop(void);
 int lan78xx_send(const void *frame, uint32_t len);
 int lan78xx_recv(void *buf, uint32_t max);
+int lan78xx_recv_ref(const uint8_t **frame);
 bool lan78xx_check(uint32_t target_ip, uint32_t flags);
 
 #endif

@@ -81,10 +81,15 @@ void *memcpy(void *dst, const void *src, size_t n); /* libc.c */
 #define USB_NPTXF 256u
 #define USB_PTXF 512u
 #define USB_DMA_OFF 0x300000u /* 256 KB in the VideoCore's part, after diag.c's ring */
-#define USB_DMA_BYTES 0x40000u
+#define USB_DMA_BYTES 0x20000u /* each for IN and OUT: a send does not overwrite a received frame */
 
-static uint8_t *dma_buf(void) {
-	return (uint8_t *)(ALIAS_UNCACHED | (g_arm_mem + USB_DMA_OFF));
+static uint8_t *dma_buf(bool in) {
+	return (uint8_t *)(ALIAS_UNCACHED | (g_arm_mem + USB_DMA_OFF + (in ? 0 : USB_DMA_BYTES)));
+}
+
+/* where the last IN transfer's data is (for usb_bulk_in_try with buf 0) */
+const uint8_t *usb_dma_in(void) {
+	return dma_buf(true);
 }
 
 static bool wait_clear(volatile unsigned int *reg, uint32_t bits, uint32_t us) {
@@ -211,7 +216,7 @@ bool usb_host_start(void) {
 /* one transfer on the channel; returns the bytes moved or a negative error */
 static int xfer(const struct usb_ep *ep, bool in, uint32_t *pid, void *buf, uint32_t len,
                 int max_tries) {
-	uint8_t *d = dma_buf();
+	uint8_t *d = dma_buf(in);
 	uint32_t mps = ep->mps ? ep->mps : 64u;
 	if (len > USB_DMA_BYTES)
 		return -2;
@@ -252,7 +257,7 @@ static int xfer(const struct usb_ep *ep, bool in, uint32_t *pid, void *buf, uint
 				left = len;
 			}
 			uint32_t n = in ? len - left : len;
-			if (in && n)
+			if (in && n && buf) /* buf 0: the caller reads it at usb_dma_in() */
 				memcpy(buf, d, n);
 			return (int)n;
 		}

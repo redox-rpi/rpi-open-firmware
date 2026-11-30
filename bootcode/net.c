@@ -33,13 +33,34 @@ static bool g_up;
 static uint16_t g_ip_id;
 static uint32_t g_arp_ip; /* the last ARP reply */
 static uint8_t g_arp_mac[6];
-static uint8_t g_frame[1536]; /* received */
+static const uint8_t *g_frame; /* received, in the USB DMA buffer until the next receive */
 static uint8_t g_tx[1536];
+static uint32_t g_link_flags; /* lan78xx_start flags (ETH_GIGABIT) */
 
 /* the UDP packet handed out by net_poll */
 static const uint8_t *g_udp_data;
 static uint32_t g_udp_len, g_udp_src_ip;
 static uint16_t g_udp_src_port, g_udp_dst_port;
+static bool g_udp_sunk; /* reassembled into the sink: g_udp_data has only the first 4 payload bytes */
+
+/*
+ * IP fragments (#120): TFTP blocks larger than one frame come as fragments.
+ * Only with a sink, which net_tftp sets to the place of the next block:
+ * datagram byte 12 on (after the UDP and TFTP headers) goes straight to
+ * g_sink, the first 12 bytes to g_frag.hdr, so the data is copied once.
+ * A datagram that turns out to be the wrong block only wrote where the
+ * right one goes later. Fragments must be of one datagram at a time.
+ */
+#define FRAG_MAX 48u
+static uint8_t *g_sink;
+static uint32_t g_sink_room; /* bytes from g_sink on */
+static struct {
+	bool active, last;
+	uint32_t src, id, got, total, n;
+	uint16_t off[FRAG_MAX];
+	uint8_t hdr[12];
+} g_frag;
+uint32_t g_frag_drops;
 
 static uint16_t be16(const uint8_t *p) {
 	return (uint16_t)(p[0] << 8 | p[1]);
@@ -91,8 +112,10 @@ static void arp_send(uint32_t op, const uint8_t *tha, uint32_t tpa) {
  * One receive step: answers ARP requests for our IP, notes ARP replies,
  * and returns true with g_udp_* set when a UDP packet for us arrived.
  */
+static bool frag_add(const uint8_t *ip, uint32_t ihl, uint32_t tot);
+
 static bool net_poll(void) {
-	int n = lan78xx_recv(g_frame, sizeof g_frame);
+	int n = lan78xx_recv_ref(&g_frame);
 	if (n < 14)
 		return false;
 	const uint8_t *f = g_frame;
@@ -108,16 +131,19 @@ static bool net_poll(void) {
 		}
 		return false;
 	}
-	if (type != ETH_IP || n < 14 + 20 + 8)
+	if (type != ETH_IP || n < 14 + 20)
 		return false;
 	const uint8_t *ip = f + 14;
 	uint32_t ihl = (ip[0] & 0xfu) * 4u, tot = be16(ip + 2);
-	if ((ip[0] >> 4) != 4 || ihl < 20 || tot > (uint32_t)n - 14u || tot < ihl + 8u)
-		return false;
-	if ((be16(ip + 6) & 0x3fffu) || ip[9] != 17) /* fragments, not UDP */
-		return false;
+	if ((ip[0] >> 4) != 4 || ihl < 20 || tot > (uint32_t)n - 14u || tot < ihl || ip[9] != 17)
+		return false; /* not UDP */
 	uint32_t dst = be32(ip + 16);
 	if (g_ip && dst != g_ip && dst != 0xffffffffu)
+		return false;
+	g_udp_sunk = false;
+	if (be16(ip + 6) & 0x3fffu) /* MF or an offset: a fragment */
+		return frag_add(ip, ihl, tot);
+	if (tot < ihl + 8u)
 		return false;
 	const uint8_t *u = ip + ihl;
 	uint32_t ulen = be16(u + 4);
@@ -128,6 +154,56 @@ static bool net_poll(void) {
 	g_udp_dst_port = be16(u + 2);
 	g_udp_data = u + 8;
 	g_udp_len = ulen - 8;
+	return true;
+}
+
+/* a fragment for the sink; true when it completed a UDP datagram */
+static bool frag_add(const uint8_t *ip, uint32_t ihl, uint32_t tot) {
+	if (!g_sink)
+		return false;
+	uint32_t id = be16(ip + 4), src = be32(ip + 12), fo = be16(ip + 6);
+	uint32_t off = (fo & 0x1fffu) * 8u, len = tot - ihl;
+	const uint8_t *pl = ip + ihl;
+	if (!g_frag.active || id != g_frag.id || src != g_frag.src) {
+		if (g_frag.active)
+			g_frag_drops++; /* the last one never completed */
+		g_frag.active = true;
+		g_frag.last = false;
+		g_frag.id = id;
+		g_frag.src = src;
+		g_frag.got = g_frag.total = g_frag.n = 0;
+	}
+	for (uint32_t i = 0; i < g_frag.n; i++)
+		if (g_frag.off[i] == off / 8u)
+			return false; /* a repeat */
+	if (g_frag.n >= FRAG_MAX || off + len > 12u + g_sink_room) {
+		g_frag.active = false;
+		g_frag_drops++;
+		return false;
+	}
+	g_frag.off[g_frag.n++] = (uint16_t)(off / 8u);
+	uint32_t o = off, k = 0;
+	while (o < 12u && k < len)
+		g_frag.hdr[o++] = pl[k++];
+	if (k < len)
+		memcpy(g_sink + (o - 12u), pl + k, len - k);
+	g_frag.got += len;
+	if (!(fo & 0x2000u)) {
+		g_frag.last = true;
+		g_frag.total = off + len;
+	}
+	if (!g_frag.last || g_frag.got != g_frag.total)
+		return false;
+	g_frag.active = false;
+	const uint8_t *u = g_frag.hdr;
+	if (g_frag.total < 12u || be16(u + 4) != g_frag.total)
+		return false;
+	g_udp_src_ip = src;
+	g_udp_src_port = be16(u);
+	g_udp_dst_port = be16(u + 2);
+	g_udp_data = u + 8;
+	g_udp_len = g_frag.total - 8u;
+	g_udp_sunk = true;
 	return true;
 }
 
@@ -167,6 +243,11 @@ static bool arp_resolve(uint32_t ip, uint8_t *mac) {
 	return false;
 }
 
+/* lan78xx_start flags for the next start (ETH_GIGABIT: link at 1000 Mbit) */
+void net_set_link(uint32_t flags) {
+	g_link_flags = flags;
+}
+
 /* bring the LAN7800 up once */
 static bool net_up(void) {
 	if (g_up)
@@ -178,7 +259,7 @@ static bool net_up(void) {
 		printf("err net: no LAN7800 (0424:7800) found\n");
 		return false;
 	}
-	if (!lan78xx_start(dev, 5000, 0))
+	if (!lan78xx_start(dev, 5000, g_link_flags))
 		return false;
 	memcpy(g_mac, lan78xx_mac(), 6);
 	g_up = true;
@@ -350,8 +431,19 @@ static uint32_t str_num(const uint8_t *p) {
 	return v;
 }
 
+static int tftp_get(uint32_t server, uint32_t port, const char *file, uint8_t *dst, uint32_t max,
+                    uint32_t blksize, uint32_t window);
+
 int net_tftp(uint32_t server, uint32_t port, const char *file, uint8_t *dst, uint32_t max, uint32_t blksize,
              uint32_t window) {
+	int n = tftp_get(server, port, file, dst, max, blksize, window);
+	g_sink = 0;
+	g_frag.active = false;
+	return n;
+}
+
+static int tftp_get(uint32_t server, uint32_t port, const char *file, uint8_t *dst, uint32_t max,
+                    uint32_t blksize, uint32_t window) {
 	if (!g_ip) {
 		printf("err tftp: no IP, run dhcp first\n");
 		return -1;
@@ -388,6 +480,8 @@ int net_tftp(uint32_t server, uint32_t port, const char *file, uint8_t *dst, uin
 	uint32_t got = 0;        /* blocks in order so far */
 	uint32_t in_win = 0;     /* blocks since our last ACK */
 	uint32_t bytes = 0, resend = 0, dup = 0, tries = 0;
+	uint32_t idle_us = 0; /* in polls that brought nothing: waiting for the server or the wire */
+	uint32_t drops0 = g_frag_drops;
 	bool started = false, done = false;
 	uint32_t last_rx = timer_us();
 	while (!done) {
@@ -408,7 +502,14 @@ int net_tftp(uint32_t server, uint32_t port, const char *file, uint8_t *dst, uin
 			}
 			continue;
 		}
-		if (!net_poll() || g_udp_dst_port != lport || g_udp_src_ip != server || g_udp_len < 4)
+		g_sink = dst + bytes;
+		g_sink_room = max - bytes;
+		uint32_t tp = timer_us();
+		if (!net_poll()) {
+			idle_us += timer_us() - tp;
+			continue;
+		}
+		if (g_udp_dst_port != lport || g_udp_src_ip != server || g_udp_len < 4)
 			continue;
 		if (sport && g_udp_src_port != sport)
 			continue;
@@ -442,7 +543,7 @@ int net_tftp(uint32_t server, uint32_t port, const char *file, uint8_t *dst, uin
 				else if (str_eq(k, "tsize"))
 					tsize = str_num(v);
 			}
-			if (blk < 8 || blk > 1468)
+			if (blk < 8 || blk > 65464)
 				blk = 512;
 			if (!win)
 				win = 1;
@@ -469,7 +570,8 @@ int net_tftp(uint32_t server, uint32_t port, const char *file, uint8_t *dst, uin
 			printf("err tftp: file larger than %u bytes\n", max);
 			return -1;
 		}
-		memcpy(dst + bytes, p + 4, len);
+		if (!g_udp_sunk) /* a fragmented block is in place already */
+			memcpy(dst + bytes, p + 4, len);
 		bytes += len;
 		got++;
 		if (g_tftp_progress && tsize)
@@ -486,8 +588,9 @@ int net_tftp(uint32_t server, uint32_t port, const char *file, uint8_t *dst, uin
 	uint32_t us = timer_us() - t0;
 	uint32_t kbps = us ? (uint32_t)(((uint64_t)bytes * 1000u) / us) : 0; /* KB/s, 1 KB = 1000 B */
 	printf("tftp: %s: %u bytes (tsize %u) in %u ms, %u.%02u MB/s, blksize %u, window %u, "
-	       "%u timeouts, %u out of order",
-	       file, bytes, tsize, us / 1000u, kbps / 1000u, (kbps % 1000u) / 10u, blk, win, resend, dup);
+	       "%u timeouts, %u out of order, idle %u ms, %u fragment drops",
+	       file, bytes, tsize, us / 1000u, kbps / 1000u, (kbps % 1000u) / 10u, blk, win, resend, dup,
+	       idle_us / 1000u, g_frag_drops - drops0);
 #if MONITOR || LOAD_CRC
 	/* bit by bit: about 1 s per 10 MB, so only in test builds */
 	printf(", crc32 %08X", crc32(dst, bytes));
