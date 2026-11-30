@@ -80,11 +80,11 @@ void *memcpy(void *dst, const void *src, size_t n); /* libc.c */
 #define USB_RXF 532u   /* FIFO sizes in words, as U-Boot (dwc2.h) */
 #define USB_NPTXF 256u
 #define USB_PTXF 512u
-#define USB_DMA_OFF 0x300000u /* 256 KB in the VideoCore's part, after diag.c's ring */
+#define USB_DMA_OFF 0x80000u /* 256 KB in the scratch MB (VC_SCRATCH), after the boot screen's */
 #define USB_DMA_BYTES 0x20000u /* each for IN and OUT: a send does not overwrite a received frame */
 
 static uint8_t *dma_buf(bool in) {
-	return (uint8_t *)(ALIAS_UNCACHED | (g_arm_mem + USB_DMA_OFF + (in ? 0 : USB_DMA_BYTES)));
+	return (uint8_t *)(ALIAS_UNCACHED | (VC_SCRATCH + USB_DMA_OFF + (in ? 0 : USB_DMA_BYTES)));
 }
 
 /* where the last IN transfer's data is (for usb_bulk_in_try with buf 0) */
