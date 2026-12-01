@@ -452,7 +452,7 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 	 * abort at PC 0 while logging in, right after the governor's switch) */
 	if (board_type() == BOARD_ZERO2W && arm_max_mhz > 1000u) {
 		arm_max_mhz = 1000u;
-		printf("boot64: Zero 2 W, ARM clock at most 1000 MHz\n");
+		printf("boot64: Zero 2 W, ARM clock at most 1000 MHz (diag build: ARM held 500 us after each PLLB change)\n");
 	}
 #if NETBOOT
 	g_net = net_start();

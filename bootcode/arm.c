@@ -233,6 +233,11 @@ uint32_t arm_set_mhz(uint32_t mhz) {
 	udelay(1);
 	bool changed = pllb_set(ndiv, frac, div);
 	uint32_t lock_us = pllb_lock_wait(changed);
+	/* DIAG ONLY (rof #139): LOCKB never drops on a change, so the wait
+	 * above ends after its two 20 us windows; hold the ARM for a fixed
+	 * 500 us more after every PLLB change */
+	if (changed && lock_us)
+		udelay(500);
 	bool locked = lock_us != 0;
 	uint32_t lock_after = CM_LOCK;
 	if (locked) {
