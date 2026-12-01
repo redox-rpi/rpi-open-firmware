@@ -454,6 +454,11 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 		arm_max_mhz = 1000u;
 		printf("boot64: Zero 2 W, ARM clock at most 1000 MHz\n");
 	}
+	if (board_type() == BOARD_ZERO2W) {
+		arm_fixed_mhz = arm_max_mhz; /* DIAG ONLY (rof #139) */
+		printf("boot64: Zero 2 W, ARM clock fixed at %u MHz before the ARM starts, "
+		       "no clock change while it runs (diag build)\n", arm_fixed_mhz);
+	}
 #if NETBOOT
 	g_net = net_start();
 	if (!g_net)

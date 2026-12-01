@@ -153,6 +153,9 @@ static void arm_clock(void) {
  */
 #define ARM_MIN_MHZ 600u
 uint32_t arm_max_mhz = 1200;
+/* DIAG ONLY (rof #139): set once before the ARM starts, then never again */
+uint32_t arm_fixed_mhz;
+static bool g_arm_fixed;
 static uint32_t g_arm_ndiv = 48, g_arm_frac = 0xeaaa8, g_arm_div = 2;
 
 uint32_t arm_khz(void) {
@@ -219,6 +222,8 @@ static bool pllb_set(uint32_t ndiv, uint32_t frac, uint32_t div) {
 }
 
 uint32_t arm_set_mhz(uint32_t mhz) {
+	if (g_arm_fixed)
+		return arm_khz();
 	if (mhz < ARM_MIN_MHZ)
 		mhz = ARM_MIN_MHZ;
 	if (mhz > arm_max_mhz)
@@ -328,6 +333,10 @@ bool arm_start(bool aarch64) {
 	ARM_CONTROL1 |= ARM_C1_PERSON;
 
 	arm_clock();
+	if (arm_fixed_mhz) {
+		arm_set_mhz(arm_fixed_mhz); /* the ARM is not powered yet */
+		g_arm_fixed = true;
+	}
 	if (!arm_power_on())
 		return false;
 	/* answer the mailbox (memory, revision, MAC, clocks) once the ARM runs */

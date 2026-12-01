@@ -71,6 +71,7 @@ void watchdog_reset(void) __attribute__((noreturn));
 /* arm.c (monitor builds): start the ARM cores at ARM address 0 */
 bool arm_start(bool aarch64);
 extern uint32_t arm_max_mhz;
+extern uint32_t arm_fixed_mhz; /* DIAG ONLY (rof #139) */
 uint32_t arm_set_mhz(uint32_t mhz);
 uint32_t arm_khz(void);
 void arm_switch_test(uint32_t lo, uint32_t hi, uint32_t n);
