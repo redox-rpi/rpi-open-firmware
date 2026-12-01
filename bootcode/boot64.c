@@ -450,9 +450,9 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 	/* the Zero 2 W's BCM2710A1 is rated for 1000 MHz; at 1200 MHz, with no
 	 * core voltage control, Redox crashed under load (an instruction
 	 * abort at PC 0 while logging in, right after the governor's switch) */
-	if (board_type() == BOARD_ZERO2W && arm_max_mhz > 1000u) {
-		arm_max_mhz = 1000u;
-		printf("boot64: Zero 2 W, ARM clock at most 1000 MHz\n");
+	if (board_type() == BOARD_ZERO2W && arm_max_mhz > 600u) {
+		arm_max_mhz = 600u; /* DIAG ONLY: counter-test, no clock raise above 600 MHz */
+		printf("boot64: Zero 2 W, ARM clock at most 600 MHz (diag build)\n");
 	}
 #if NETBOOT
 	g_net = net_start();
