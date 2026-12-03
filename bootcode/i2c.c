@@ -219,6 +219,84 @@ void i2c_write(uint32_t addr, uint32_t reg, uint32_t value) {
 }
 
 /*
+ * The Zero 2 W's core regulator (rof #139): an onsemi NCP6343X at 0x1C on
+ * the same bus (Pi test 769: PID 15, PROG E4, TIME 19, COMMAND 00).
+ * PROG (11h): bit 7 enables the output, bits 6..0 set it to 600 mV plus
+ * 6.25 mV per step (E4 = 1.225 V after power-on). COMMAND (14h) bit 7 is
+ * forced PWM; after power-on it is 00, Auto mode, where the converter may
+ * run in PFM at light load and needs about 30 ms to get back to PWM
+ * (datasheet, DVS). TIME 19: the output rises 6.25 mV per 0.166 ms.
+ * Broadcom's firmware on this board runs the regulator in forced PWM and
+ * the core at 1.25 V at 600 MHz, 1.25625 V at 1000 MHz (Pi test 771 B).
+ */
+#define NCP_ADDR 0x1C
+#define NCP_PID 0x03
+#define NCP_PROG 0x11
+#define NCP_COMMAND 0x14
+#define NCP_PID_X 0x15u
+#define NCP_PROG_EN 0x80u
+#define NCP_PWM 0x80u
+#define NCP_CODE_MAX 0x6Au /* 1.2625 V, one step above Broadcom's top value */
+#define NCP_UP_US 170u     /* per step up */
+
+static uint32_t g_ncp_code; /* the core code in use; 0 before ncp_start */
+
+static uint32_t ncp_mv(uint32_t code) { return 600u + code * 625u / 100u; }
+
+uint32_t ncp_code(void) { return g_ncp_code; }
+
+/* core to code, read back; on a raise, wait until the output has ramped */
+bool ncp_core_set(uint32_t code) {
+	if (!g_ncp_code || code > NCP_CODE_MAX)
+		return false;
+	if (code == g_ncp_code)
+		return true;
+	for (int i = 0; i < 5; i++) {
+		uint32_t got = 0;
+		if (i2c_write_reg(NCP_ADDR, NCP_PROG, NCP_PROG_EN | code) &&
+		    i2c_read_reg(NCP_ADDR, NCP_PROG, &got) && got == (NCP_PROG_EN | code)) {
+			if (code > g_ncp_code)
+				udelay((code - g_ncp_code) * NCP_UP_US);
+			g_ncp_code = code;
+			return true;
+		}
+		udelay(1000);
+	}
+	printf("err pmic: core %u mV NOT set, stays %u mV\n", ncp_mv(code), ncp_mv(g_ncp_code));
+	return false;
+}
+
+/*
+ * Forced PWM, then the core to code. Before the ARM starts: boot64 calls
+ * this before it loads the kernel, so the switch from PFM to PWM is long
+ * done when the ARM runs.
+ */
+bool ncp_start(uint32_t code) {
+	uint32_t pid = 0, prog = 0, cmd = 0;
+	if (!i2c_read_reg(NCP_ADDR, NCP_PID, &pid) || pid != NCP_PID_X ||
+	    !i2c_read_reg(NCP_ADDR, NCP_PROG, &prog) || !(prog & NCP_PROG_EN) ||
+	    !i2c_read_reg(NCP_ADDR, NCP_COMMAND, &cmd)) {
+		printf("err pmic: no NCP6343 at %02X (PID %02X PROG %02X)\n", NCP_ADDR, pid, prog);
+		return false;
+	}
+	uint32_t got = 0;
+	if (!i2c_write_reg(NCP_ADDR, NCP_COMMAND, cmd | NCP_PWM) ||
+	    !i2c_read_reg(NCP_ADDR, NCP_COMMAND, &got) || !(got & NCP_PWM)) {
+		printf("err pmic: NCP6343 forced PWM NOT set (COMMAND %02X)\n", got);
+		return false;
+	}
+	g_ncp_code = prog & 0x7fu;
+	uint32_t from = g_ncp_code;
+	if (!ncp_core_set(code)) {
+		g_ncp_code = 0;
+		return false;
+	}
+	printf("pmic: NCP6343 forced PWM (COMMAND %02X -> %02X), core %u -> %u mV\n", cmd, got,
+	       ncp_mv(from), ncp_mv(g_ncp_code));
+	return true;
+}
+
+/*
  * The 3B+'s GPIO expander: an FXL6408 at 0x43 on the SMPS bus (Pi test row
  * 367: register 1 reads A2, manufacturer 101 = Fairchild, part 000 =
  * FXL6408). Its pins after power-on are inputs, outputs high-Z, pulled down.
