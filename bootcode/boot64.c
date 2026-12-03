@@ -7,6 +7,10 @@
  */
 #include "hw.h"
 #include "armstub8-builtin.h"
+#if NETBOOT
+#include "lan78xx.h"
+#include "net.h"
+#endif
 
 #ifndef BOOT_CONFIG
 #define BOOT_CONFIG "config.txt"
@@ -52,11 +56,119 @@ uint32_t crc32(const volatile uint8_t *p, uint32_t n) {
 #define B64_MEM_SIZE MBOX_ARM_MEM_SIZE
 #define B64_DTB_ROOM (B64_INITRD - B64_DTB) /* 1 MB for the devicetree to grow in */
 
+/*
+ * Network boot (NETBOOT=1, rof #121 N6): the files come over TFTP instead
+ * of from the SD card, which then holds only bootcode.bin. USB and the
+ * LAN7800 come up, DHCP gives the address and the server (option 66 as
+ * an IP, else the reply's next server, else the DHCP server; the build's
+ * TFTP_SERVER= instead when set), and every file boot64 reads is
+ * fetched from there: first in a directory named after the board serial
+ * in 8 hex digits ("1a2b3c4d/config.txt"), as Broadcom's network boot
+ * does, else from the server's root; the build's TFTP_DIR= names one
+ * directory instead. Without a network or a DHCP answer
+ * boot64 falls back to the SD card. Before the ARM starts, the LAN7800
+ * and the USB root port are reset, so the kernel's USB driver finds them
+ * as after power-on (net_stop).
+ */
+#if NETBOOT
+static bool g_net;        /* the files come over TFTP */
+static uint32_t g_server; /* the TFTP server */
+static char g_prefix[40]; /* "1a2b3c4d/", the build's TFTP_DIR= and "/", or "" */
+/* 8 KB blocks come as 6 IP fragments: one round trip per 8 KB with a
+ * lock-step server (tftpd-hpa), and the burst fits the LAN7800's 12 KB
+ * receive FIFO (#120) */
+#ifndef TFTP_BLKSIZE
+#define TFTP_BLKSIZE 8192u
+#endif
+#ifndef TFTP_WINDOW
+#define TFTP_WINDOW 1u
+#endif
+#ifndef TFTP_PORT
+#define TFTP_PORT 69u
+#endif
+
+static bool net_start(void) {
+	bs_step(15, "network boot: ", "USB and Ethernet");
+	uint32_t t0 = timer_us();
+	/*
+	 * usb_power_on() pulses the LAN7800's reset, and its PHY starts to
+	 * negotiate right away, advertising every mode. Keep that (ETH_NO_PHY)
+	 * instead of a PHY reset and a restart: the link is then up about when
+	 * USB has found the chip, usually at 1000 Mbit, which also loads
+	 * faster (Test 720: 14 against 9.5 MB/s). NET_PHY_RESET=1: the old
+	 * way, a restart at 100 Mbit.
+	 */
+#if NET_PHY_RESET
+	net_set_link(0);
+#elif NET_NO_LRST
+	net_set_link(ETH_NO_PHY | ETH_NO_LRST); /* test: does the lite reset restart the PHY? */
+#else
+	net_set_link(ETH_NO_PHY);
+#endif
+	if (!usb_power_on() || !net_dhcp())
+		return false;
+#ifdef TFTP_SERVER
+	/* a fixed server: home routers name themselves as the next server */
+	bool ok = false;
+	g_server = net_parse_ip(TFTP_SERVER, &ok);
+#else
+	g_server = net_boot_server();
+#endif
+	if (!g_server) {
+		printf("boot64: the DHCP answer names no server\n");
+		return false;
+	}
+#ifdef TFTP_DIR
+	uint32_t k = 0;
+	for (const char *q = TFTP_DIR; *q && k < sizeof g_prefix - 2; q++)
+		g_prefix[k++] = *q;
+	g_prefix[k++] = '/';
+	g_prefix[k] = 0;
+#else
+	static const char hex[] = "0123456789abcdef";
+	uint32_t serial = board_serial();
+	for (int i = 0; i < 8; i++)
+		g_prefix[i] = hex[(serial >> (28 - 4 * i)) & 0xfu];
+	g_prefix[8] = '/';
+	g_prefix[9] = 0;
+#endif
+	printf("boot64: network up in %u ms, TFTP server ", (timer_us() - t0) / 1000u);
+	net_print_ip(g_server);
+	printf("\n");
+	bs_step(20, "network boot", 0);
+	return true;
+}
+#endif
+
+/*
+ * A file from the boot source (the SD card's FAT partition, or TFTP with
+ * NETBOOT=1) to addr: its size; -2 when the source has no such file
+ * (nothing printed, the caller decides), -1 on any other error (printed).
+ */
+static int32_t src_load(const char *name, uint32_t addr, uint32_t max) {
+#if NETBOOT
+	if (g_net) {
+		char path[80];
+		uint32_t k = 0;
+		for (const char *q = g_prefix; *q; q++)
+			path[k++] = *q;
+		for (const char *q = name; *q && k < sizeof path - 1; q++)
+			path[k++] = *q;
+		path[k] = 0;
+		int n = net_tftp(g_server, TFTP_PORT, path, (uint8_t *)addr, max, TFTP_BLKSIZE, TFTP_WINDOW);
+		return n;
+	}
+#endif
+	if (fat_size(name) < 0)
+		return -2;
+	return fat_load(name, addr, max);
+}
+
 /* the boot screen (#430): "loading NAME", the bar to pct */
 static bool load_one(const char *name, uint32_t addr, uint32_t max, uint32_t pct) {
 	bs_step(pct, "loading ", name);
 	uint32_t t0 = timer_us();
-	int32_t n = fat_load(name, addr, max);
+	int32_t n = src_load(name, addr, max);
 	if (n < 0)
 		return false;
 	uint32_t ms = (timer_us() - t0) / 1000;
@@ -119,12 +231,10 @@ static uint32_t board_type(void) {
 	return (board_revision() >> 4) & 0xffu;
 }
 
-/* a file into scratch space (the initramfs's place, loaded last) */
+/* a file of at most 64 KB into scratch space (the initramfs's place,
+ * loaded last); the size, -2 when there is no such file, -1 on an error */
 static int32_t load_scratch(const char *name) {
-	int32_t n = fat_size(name);
-	if (n <= 0 || n > 0x10000)
-		return -1;
-	return fat_load(name, B64_INITRD, 0x10000u) == n ? n : -1;
+	return src_load(name, B64_INITRD, 0x10000u);
 }
 
 /* the first line of cmdline.txt (or cmdline=) into /chosen bootargs */
@@ -173,18 +283,26 @@ static bool apply_overlays(struct dt *t, const struct boot_cfg *c) {
  * Loaded after the devicetree; /chosen gets its place. False on an error.
  */
 static bool load_initrd(struct dt *t, const char *name) {
-	if (!name[0]) {
-		if (fat_size("initramfs") < 0)
-			return true;
+	bool any = !name[0];
+	if (any)
 		name = "initramfs";
-		printf("boot64: no initramfs line in config.txt, loading the card's initramfs\n");
-	}
 	bs_step(65, "loading ", name);
 	uint32_t t0 = timer_us();
 	g_load_step = ~0u; /* so 0 % prints too */
 	g_fat_progress = initrd_progress;
-	int32_t n = fat_load(name, B64_INITRD, B64_MEM_SIZE - B64_ARM(B64_INITRD));
+#if NETBOOT
+	g_tftp_progress = initrd_progress;
+#endif
+	int32_t n = src_load(name, B64_INITRD, B64_MEM_SIZE - B64_ARM(B64_INITRD));
 	g_fat_progress = 0;
+#if NETBOOT
+	g_tftp_progress = 0;
+#endif
+	if (any) {
+		if (n == -2)
+			return true;
+		printf("boot64: no initramfs line in config.txt, loaded the file initramfs\n");
+	}
 	if (n < 0) {
 		fail("could not load ", name);
 		return false;
@@ -207,6 +325,19 @@ static bool load_initrd(struct dt *t, const char *name) {
 static void read_config(struct boot_cfg *c) {
 	cfg_defaults(c);
 	int32_t n = load_scratch(BOOT_CONFIG);
+#if NETBOOT
+	if (g_net) {
+		/* the board's own directory, else the server's root (not with TFTP_DIR=) */
+#ifndef TFTP_DIR
+		if (n == -2) {
+			g_prefix[0] = 0;
+			n = load_scratch(BOOT_CONFIG);
+		}
+#endif
+		printf("boot64: files from the TFTP server's %s%s\n", g_prefix[0] ? "directory " : "root",
+		       g_prefix);
+	}
+#endif
 	if (n < 0) {
 		printf("boot64: no %s, defaults\n", BOOT_CONFIG);
 		cfg_parse(c, "", 0, board_type(), 0, 0);
@@ -239,7 +370,7 @@ static bool load_armstub(const struct boot_cfg *c) {
 	}
 	static const char *const old[] = {"armstub8-redox.bin", "armstub8.bin"};
 	for (uint32_t i = 0; i < 2; i++)
-		if (fat_size(old[i]) > 0 && load_one(old[i], B64_STUB, B64_KERNEL - B64_STUB, 30))
+		if (load_one(old[i], B64_STUB, B64_KERNEL - B64_STUB, 30))
 			return true;
 	volatile uint8_t *d = (volatile uint8_t *)B64_STUB;
 	for (uint32_t i = 0; i < sizeof armstub8_builtin; i++)
@@ -298,16 +429,23 @@ static int32_t load_dtb(const char *dtb, const struct boot_cfg *c, bool *overlay
 		uint32_t type = board_type();
 		printf("boot64: board revision %06X\n", board_revision());
 		const char *redox = type == BOARD_ZERO2W ? "redox-zero2w.dtb" : "redox-3bp.dtb";
-		if (fat_size(redox) > 0) {
-			dtb = redox;
+		bs_step(60, "loading ", redox);
+		int32_t n = src_load(redox, B64_DTB, B64_DTB_ROOM);
+		if (n > 0) {
 			*overlays = false;
-			printf("boot64: %s has its overlays already, config.txt's dtoverlay lines not applied\n", redox);
-		} else {
-			dtb = cfg_board_dtb(type);
+			printf("boot64: %s %u bytes at ARM %08X, has its overlays already, config.txt's dtoverlay "
+			       "lines not applied\n",
+			       redox, (uint32_t)n, B64_ARM(B64_DTB));
+			return n;
 		}
+		if (n == -1) {
+			fail("could not load ", redox);
+			return -1;
+		}
+		dtb = cfg_board_dtb(type);
 	}
 	bs_step(60, "loading ", dtb);
-	int32_t n = fat_load(dtb, B64_DTB, B64_DTB_ROOM);
+	int32_t n = src_load(dtb, B64_DTB, B64_DTB_ROOM);
 	if (n < 0) {
 		fail("not found: ", dtb);
 		return -1;
@@ -321,6 +459,7 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 		printf("err boot64: SDRAM not set up\n");
 		return false;
 	}
+	rng_start(); /* its warm-up runs while the files load */
 	/* the Zero 2 W's BCM2710A1 is rated for 1000 MHz; at 1200 MHz, with no
 	 * core voltage control, Redox crashed under load (an instruction
 	 * abort at PC 0 while logging in, right after the governor's switch) */
@@ -328,6 +467,11 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 		arm_max_mhz = 1000u;
 		printf("boot64: Zero 2 W, ARM clock at most 1000 MHz\n");
 	}
+#if NETBOOT
+	g_net = net_start();
+	if (!g_net)
+		printf("boot64: no network boot, the SD card instead\n");
+#endif
 	static struct boot_cfg cfg;
 	read_config(&cfg);
 	if (!kernel)
@@ -373,6 +517,10 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 		}
 	}
 	sd_off();
+#if NETBOOT
+	if (g_net)
+		net_stop();
+#endif
 	if (cfg.diag_period) {
 		diag_start(cfg.diag_period | (cfg.diag_axi ? DIAG_AXI : 0));
 		printf("boot64: display sampler on, every %u us%s, ring at %08X\n", cfg.diag_period,
