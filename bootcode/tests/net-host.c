@@ -1,0 +1,183 @@
+/*
+ * net-host.c: net.c's TFTP client against a simulated server on the
+ * host (rof #120): plain blocks, IP fragments in and out of order, a lost
+ * fragment, block counter wrap. Run: bootcode/tests/net-test.sh.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+
+/* what net.c needs from the rest of the bootcode */
+#include "../hw.h"
+#include "../usb.h"
+#include "../lan78xx.h"
+static uint32_t fake_us;
+static uint32_t fake_timer_us(void) { return fake_us += 3; }
+#define timer_us fake_timer_us
+uint32_t board_serial(void) { return 0x12345678u; }
+uint32_t crc32(const volatile uint8_t *p, uint32_t n) {
+	uint32_t c = 0xffffffffu;
+	while (n--) { c ^= *p++; for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & -(c & 1)); }
+	return ~c;
+}
+static struct usb_dev dummy;
+bool usb_probe_root(void) { return true; }
+const struct usb_dev *usb_find(uint16_t v, uint16_t p) { (void)v; (void)p; return &dummy; }
+void usb_host_stop(void) {}
+void usb_want(uint16_t v, uint16_t p) { (void)v; (void)p; }
+bool lan78xx_start(const struct usb_dev *d, uint32_t l, uint32_t f) { (void)d; (void)l; (void)f; return true; }
+static const uint8_t mac[6] = {0xb8, 0x27, 0xeb, 1, 2, 3};
+const uint8_t *lan78xx_mac(void) { return mac; }
+void lan78xx_stop(void) {}
+#include "net.h"
+#include "../net.c"
+
+/* ---- the simulated server ---- */
+#define SRV 0xC0A8B278u
+#define ME 0xC0A8B201u
+static const uint8_t smac[6] = {2, 0, 0, 0, 0, 1};
+static uint8_t *file;
+static uint32_t fsize, sblk, swin, nblocks, acked, sport = 4000, cport;
+static int mode; /* 0 in order, 1 fragments reversed, 2 drop one fragment once */
+static int dropped;
+static uint16_t ipid;
+static struct { uint8_t b[1600]; uint32_t n; } q[4096];
+static uint32_t qh, qt;
+
+static void push(const uint8_t *eth_ip, uint32_t n) {
+	if (qt - qh >= 4096) { fprintf(stderr, "queue full\n"); exit(1); }
+	memcpy(q[qt % 4096].b, eth_ip, n);
+	q[qt % 4096].n = n;
+	qt++;
+}
+static void put16h(uint8_t *p, uint32_t v) { p[0] = v >> 8; p[1] = v; }
+static void put32h(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
+
+/* one UDP datagram from the server, fragmented at 1480 bytes of IP payload */
+static void send_udp(const uint8_t *payload, uint32_t plen) {
+	static uint8_t dg[70000];
+	put16h(dg, sport); put16h(dg + 2, cport); put16h(dg + 4, plen + 8); put16h(dg + 6, 0);
+	memcpy(dg + 8, payload, plen);
+	uint32_t total = plen + 8, nfrag = (total + 1479) / 1480;
+	uint8_t fr[nfrag][1600];
+	uint32_t fl[nfrag];
+	ipid++;
+	for (uint32_t i = 0; i < nfrag; i++) {
+		uint32_t off = i * 1480, len = total - off < 1480 ? total - off : 1480;
+		uint8_t *e = fr[i];
+		memcpy(e, mac, 6); memcpy(e + 6, smac, 6); put16h(e + 12, 0x0800);
+		uint8_t *ip = e + 14;
+		memset(ip, 0, 20);
+		ip[0] = 0x45; put16h(ip + 2, 20 + len); put16h(ip + 4, ipid);
+		put16h(ip + 6, (off / 8) | (i + 1 < nfrag ? 0x2000 : 0));
+		ip[8] = 64; ip[9] = 17; put32h(ip + 12, SRV); put32h(ip + 16, ME);
+		memcpy(ip + 20, dg + off, len);
+		fl[i] = 14 + 20 + len;
+	}
+	for (uint32_t k = 0; k < nfrag; k++) {
+		uint32_t i = mode == 1 ? nfrag - 1 - k : k;
+		if (mode == 2 && !dropped && nfrag > 1 && ipid == 7 && i == 1) { dropped = 1; continue; }
+		push(fr[i], fl[i]);
+	}
+}
+static void send_window(void) {
+	uint32_t end = acked + swin < nblocks ? acked + swin : nblocks;
+	static uint8_t pkt[70000];
+	for (uint32_t b = acked + 1; b <= end; b++) {
+		uint32_t off = (b - 1) * sblk, len = fsize - off < sblk ? fsize - off : sblk;
+		put16h(pkt, 3); put16h(pkt + 2, b & 0xffff);
+		memcpy(pkt + 4, file + off, len);
+		send_udp(pkt, 4 + len);
+	}
+}
+int lan78xx_send(const void *frame, uint32_t len) {
+	const uint8_t *f = frame;
+	uint32_t type = f[12] << 8 | f[13];
+	if (type == 0x0806) { /* ARP request: answer */
+		uint8_t r[42];
+		memcpy(r, mac, 6); memcpy(r + 6, smac, 6); put16h(r + 12, 0x0806);
+		memcpy(r + 14, f + 14, 8); put16h(r + 20, 2);
+		memcpy(r + 22, smac, 6); put32h(r + 28, SRV); memcpy(r + 32, mac, 6); put32h(r + 38, ME);
+		push(r, 42);
+		return 0;
+	}
+	const uint8_t *u = f + 34, *t = u + 8;
+	uint32_t dport = u[2] << 8 | u[3], op = t[0] << 8 | t[1];
+	if (dport == 69 && op == 1) {
+		cport = u[0] << 8 | u[1];
+		sblk = 512; swin = 1;
+		const char *s = (const char *)t + 2;
+		s += strlen(s) + 1; s += strlen(s) + 1;
+		uint8_t oack[100]; uint32_t ol = 2; put16h(oack, 6);
+		const char *endp = (const char *)f + len;
+		while (s < endp && *s) {
+			const char *k = s, *v = s + strlen(s) + 1;
+			s = v + strlen(v) + 1;
+			char val[16];
+			if (!strcmp(k, "blksize")) sblk = atoi(v), snprintf(val, 16, "%u", sblk);
+			else if (!strcmp(k, "windowsize")) swin = atoi(v), snprintf(val, 16, "%u", swin);
+			else if (!strcmp(k, "tsize")) snprintf(val, 16, "%u", fsize);
+			else continue;
+			strcpy((char *)oack + ol, k); ol += strlen(k) + 1;
+			strcpy((char *)oack + ol, val); ol += strlen(val) + 1;
+		}
+		nblocks = fsize / sblk + 1;
+		acked = 0;
+		if (ol > 2)
+			send_udp(oack, ol);
+		else
+			send_window(); /* no options: DATA 1 at once, as RFC 1350 */
+		return 0;
+	}
+	if (op == 4) {
+		uint32_t n = t[2] << 8 | t[3];
+		for (uint32_t b = acked + swin; b + 1 > acked; b--)
+			if ((b & 0xffff) == n) { acked = b; break; }
+		if (acked < nblocks)
+			send_window();
+	}
+	return 0;
+}
+int lan78xx_recv_ref(const uint8_t **frame) {
+	static uint8_t dma[2048] __attribute__((aligned(4)));
+	if (qh == qt)
+		return 0;
+	memcpy(dma + 10, q[qh % 4096].b, q[qh % 4096].n);
+	*frame = dma + 10;
+	return (int)q[qh++ % 4096].n;
+}
+
+static int run(const char *name, uint32_t size, uint32_t blk, uint32_t win, int m) {
+	static uint8_t out[1 << 26];
+	file = malloc(size);
+	for (uint32_t i = 0; i < size; i++) file[i] = (uint8_t)(rand() >> 7);
+	fsize = size; mode = m; dropped = 0; ipid = 0; qh = qt = 0;
+	memset(out, 0xEE, size + 64);
+	g_ip = ME; g_mask = 0xffffff00u; g_up = true;
+	int n = net_tftp(SRV, 69, "f", out, size + 16, blk, win);
+	int ok = n == (int)size && !memcmp(out, file, size) && out[size] == 0xEE;
+	printf("%s %s: size %u blk %u win %u mode %d -> %d\n", ok ? "ok  " : "FAIL", name, size, blk, win, m, n);
+	free(file);
+	return ok ? 0 : 1;
+}
+
+int main(void) {
+	int fail = 0;
+	fail |= run("plain 1468", 1000000, 1468, 1, 0);
+	fail |= run("plain window 16", 1000000, 1468, 16, 0);
+	fail |= run("frag 8192", 1000000, 8192, 1, 0);
+	fail |= run("frag 8192 exact multiple", 8192 * 50, 8192, 1, 0);
+	fail |= run("frag 8192 reversed", 1000000, 8192, 1, 1);
+	fail |= run("frag 8192 lost fragment", 1000000, 8192, 1, 2);
+	fail |= run("frag 16384 window 4", 3000000, 16384, 4, 0);
+	fail |= run("frag 1500 tiny last fragment", 300000, 1500, 1, 0);
+	fail |= run("frag 65464", 2000000, 65464, 1, 0);
+	fail |= run("wrap 512", 512 * 70000 + 5, 512, 1, 0);
+	printf(fail ? "net-test: FAIL\n" : "net-test: all ok\n");
+	return fail;
+}
