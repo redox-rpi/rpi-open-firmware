@@ -153,6 +153,14 @@ static void arm_clock(void) {
  */
 #define ARM_MIN_MHZ 600u
 uint32_t arm_max_mhz = 1200;
+/*
+ * The clock the ARM starts at (rof #44): boot64 sets it to the top rate,
+ * so the kernel and the services before rpi-firmwared run at full speed
+ * instead of arm_clock()'s 469 MHz, and the governor's first raise, a
+ * clock change while Redox runs (#139), has nothing left to do. 0 keeps
+ * 469 MHz (the monitor's arm command).
+ */
+uint32_t arm_start_mhz;
 static uint32_t g_arm_ndiv = 48, g_arm_frac = 0xeaaa8, g_arm_div = 2;
 
 uint32_t arm_khz(void) {
@@ -328,6 +336,8 @@ bool arm_start(bool aarch64) {
 	ARM_CONTROL1 |= ARM_C1_PERSON;
 
 	arm_clock();
+	if (arm_start_mhz)
+		arm_set_mhz(arm_start_mhz); /* before the ARM runs: no core is held */
 	if (!arm_power_on())
 		return false;
 	/* answer the mailbox (memory, revision, MAC, clocks) once the ARM runs */

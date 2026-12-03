@@ -512,6 +512,7 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 	/* printed before the start: the ARM's first line came in the middle of
 	 * it otherwise (Pi test 466: "rpi-boot-stub: devicok boot64") */
 	printf("ok boot64, the serial line is the ARM's now\n");
+	arm_start_mhz = arm_max_mhz; /* full speed from the first instruction (#44) */
 	if (arm_start(true))
 		mbox_serve();
 	printf("err boot64: the ARM did not start\n");
