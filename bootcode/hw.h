@@ -38,6 +38,10 @@ void udelay(uint32_t us);
 /* uart.c */
 void uart_init(void);
 void uart_putc(char c);
+/* printf.c: quiet release console until config.txt says uart_2ndstage=1 (rof #86) */
+void con_buffer(void);
+void con_loud(void);
+void con_config(bool verbose);
 int uart_getc_timeout(uint32_t timeout_us);
 
 /* printf.c: no format attribute, because uint32_t is long on VC4 while
@@ -118,6 +122,7 @@ struct boot_cfg {
 	char overlay[CFG_OVERLAYS][32];
 	uint32_t n_overlays, unknown_filters;
 	uint32_t temp_limit; /* temp_limit= in C, 0 = not set (#108) */
+	bool uart_2ndstage;  /* uart_2ndstage=1: the firmware's boot log on serial (#86) */
 };
 void cfg_defaults(struct boot_cfg *c);
 void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board_type, uint32_t lev0, uint32_t lev1);
