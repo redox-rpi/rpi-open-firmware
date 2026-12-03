@@ -72,6 +72,8 @@ void watchdog_reset(void) __attribute__((noreturn));
 bool arm_start(bool aarch64);
 extern uint32_t arm_max_mhz;
 uint32_t arm_set_mhz(uint32_t mhz);
+extern bool arm_core_dvs; /* the core voltage follows the ARM clock (Zero 2 W) */
+uint32_t arm_core_code(uint32_t mhz);
 uint32_t arm_khz(void);
 void arm_switch_test(uint32_t lo, uint32_t hi, uint32_t n);
 
@@ -220,6 +222,10 @@ void i2c_scan(void);
 void i2c_read(uint32_t addr, uint32_t reg, uint32_t n);
 void i2c_write(uint32_t addr, uint32_t reg, uint32_t value);
 bool expander_start(void);
+/* i2c.c: the Zero 2 W's core regulator (NCP6343X), codes in 6.25 mV steps above 600 mV */
+bool ncp_start(uint32_t code);
+bool ncp_core_set(uint32_t code);
+uint32_t ncp_code(void);
 void pllc_per_on(void);
 uint32_t core_khz(void);
 uint32_t pllc_per_khz(void);
