@@ -161,6 +161,10 @@ bool mbox_fb_test(uint32_t w, uint32_t h, uint32_t depth, uint32_t order, uint32
 
 /* power.c (monitor builds): image and USB power domains, USB PHY */
 bool usb_power_on(void);
+/* power.c: V3D powered and its performance counters (rof #66, monitor) */
+bool v3d_power_on(void);
+uint32_t v3d_khz(void);
+void v3d_counters(uint32_t first, uint32_t us);
 bool image_domain_on(void);
 
 /* the ARM's framebuffer as the mailbox describes it (mbox.c g_fb) */
