@@ -15,6 +15,8 @@
  *                        parameters are not supported (a message)
  *   dtparam=...          not supported (a message)
  *   cmdline=NAME         default cmdline.txt
+ *   uart_2ndstage=1      the firmware's boot log on the serial line; a
+ *                        release build is quiet without it (#86)
  *
  * Filters: a [section] line decides whether the lines after it apply.
  * [all] applies everything again. A model filter ([pi3], [pi3+], [pi02],
@@ -230,6 +232,10 @@ void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board
 			uint32_t x;
 			if (number(v, vn, &x))
 				c->temp_limit = x;
+		} else if (eq && word_is(k, kn, "uart_2ndstage")) {
+			uint32_t x;
+			if (number(v, vn, &x))
+				c->uart_2ndstage = x != 0;
 		} else if (eq && word_is(k, kn, "dtparam")) {
 			note("dtparam not supported: ", v, vn, "");
 		} else if (word_is(k, kn, "include") || word_is(k, kn, "os_prefix")) {
