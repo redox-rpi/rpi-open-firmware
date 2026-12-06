@@ -72,6 +72,7 @@ void watchdog_reset(void) __attribute__((noreturn));
 bool arm_start(bool aarch64);
 extern uint32_t arm_max_mhz;
 uint32_t arm_set_mhz(uint32_t mhz);
+extern uint32_t arm_start_mhz; /* the ARM starts at this clock, 0 = 469 MHz (#44) */
 uint32_t arm_khz(void);
 void arm_switch_test(uint32_t lo, uint32_t hi, uint32_t n);
 
