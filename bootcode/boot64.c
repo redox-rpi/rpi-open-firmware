@@ -59,15 +59,16 @@ uint32_t crc32(const volatile uint8_t *p, uint32_t n) {
 /*
  * Network boot (NETBOOT=1, rof #121 N6): the files come over TFTP instead
  * of from the SD card, which then holds only bootcode.bin. USB and the
- * LAN7800 come up, DHCP gives the address and the server (option 66 as
+ * Ethernet chip come up (the LAN7800 on the Pi 3B+, the RTL8152 of the
+ * Ethernet/USB hub HAT on the Zero 2 W, #118), DHCP gives the address and the server (option 66 as
  * an IP, else the reply's next server, else the DHCP server; the build's
  * TFTP_SERVER= instead when set), and every file boot64 reads is
  * fetched from there: first in a directory named after the board serial
  * in 8 hex digits ("1a2b3c4d/config.txt"), as Broadcom's network boot
  * does, else from the server's root; the build's TFTP_DIR= names one
  * directory instead. Without a network or a DHCP answer
- * boot64 falls back to the SD card. Before the ARM starts, the LAN7800
- * and the USB root port are reset, so the kernel's USB driver finds them
+ * boot64 falls back to the SD card. Before the ARM starts, the Ethernet
+ * chip is stopped and the USB root port reset, so the kernel's USB driver finds them
  * as after power-on (net_stop).
  */
 #if NETBOOT
@@ -156,6 +157,12 @@ static int32_t src_load(const char *name, uint32_t addr, uint32_t max) {
 			path[k++] = *q;
 		path[k] = 0;
 		int n = net_tftp(g_server, TFTP_PORT, path, (uint8_t *)addr, max, TFTP_BLKSIZE, TFTP_WINDOW);
+		if (n == -1 && TFTP_BLKSIZE > 1468u) {
+			/* big blocks come as bursts of IP fragments; if the chip or
+			 * the path loses them, one block per frame still works */
+			printf("boot64: %s failed with %u-byte blocks, again with 1468\n", path, TFTP_BLKSIZE);
+			n = net_tftp(g_server, TFTP_PORT, path, (uint8_t *)addr, max, 1468u, TFTP_WINDOW);
+		}
 		return n;
 	}
 #endif
