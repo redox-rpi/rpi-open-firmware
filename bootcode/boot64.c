@@ -91,6 +91,8 @@ static char g_prefix[40]; /* "1a2b3c4d/", the build's TFTP_DIR= and "/", or "" *
 static bool net_start(void) {
 	bs_step(15, "network boot: ", "USB and Ethernet");
 	uint32_t t0 = timer_us();
+	for (int i = 0; i < NT_N; i++)
+		g_net_t[i] = t0;
 	/*
 	 * usb_power_on() pulses the LAN7800's reset, and its PHY starts to
 	 * negotiate right away, advertising every mode. Keep that (ETH_NO_PHY)
@@ -136,6 +138,12 @@ static bool net_start(void) {
 	printf("boot64: network up in %u ms, TFTP server ", (timer_us() - t0) / 1000u);
 	net_print_ip(g_server);
 	printf("\n");
+	/* each step in ms (#156); the PHY negotiates from the end of power on */
+	const uint32_t *n = g_net_t;
+	printf("boot64: network steps: power %u, USB %u, LAN7800 %u, link %u (%u since the LAN reset), DHCP %u ms\n",
+	       (n[NT_POWER] - t0) / 1000u, (n[NT_USB] - n[NT_POWER]) / 1000u, (n[NT_LAN] - n[NT_USB]) / 1000u,
+	       (n[NT_LINK] - n[NT_LAN]) / 1000u, (n[NT_LINK] - n[NT_POWER]) / 1000u,
+	       (n[NT_DHCP] - n[NT_LINK]) / 1000u);
 	bs_step(20, "network boot", 0);
 	return true;
 }
