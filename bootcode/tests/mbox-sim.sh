@@ -99,6 +99,8 @@ for trace in 0 1; do
 	check has "$o" "PAN 1080 -> 0,1080"
 	check has "$o" "PAN 1081 -> 0,1080"
 	check has "$o" "mbox: framebuffer offset 0,1081 refused"
+	name="sim $trace: wait for vsync answered with one word (#152)"
+	check has "$o" "VSYNC code 80000000 len 80000004 value 00000000"
 	if [ $trace = 0 ]; then
 		name="sim 0: no request line"
 		check hasnt "$o" "mbox: 00010002"

@@ -8,7 +8,8 @@
  * hub and RTL8152 on the Zero 2 W).
  *
  * Hubs: port power, reset and enumeration of the high-speed devices behind
- * them (usb_hub_scan), after U-Boot common/usb_hub.c.
+ * them (usb_hub_scan), after U-Boot common/usb_hub.c. Bursts of several
+ * frames in one bulk IN transfer (RTL8152): usb_bulk_in_burst().
  *
  * The register sequence follows U-Boot's drivers/usb/host/dwc2.c
  * (GPL-2.0+), trimmed to the BCM283x configuration: UTMI+ PHY 8 bit,
@@ -297,6 +298,67 @@ int usb_bulk(const struct usb_ep *ep, bool in, uint32_t *toggle, void *buf, uint
 int usb_bulk_in_try(const struct usb_ep *ep, uint32_t *toggle, void *buf, uint32_t len) {
 	int r = xfer(ep, true, toggle, buf, len, 1);
 	return r == -6 ? 0 : r;
+}
+
+/*
+ * A bulk IN read of a burst into the IN DMA buffer (usb_dma_in()), for
+ * chips that pack several frames into one transfer (RTL8152, #118).
+ * Returns 0 when the device answers NAK before the first byte. Once data
+ * flows, a NAK halt in the middle of the burst does not end the read: the
+ * channel goes on from where it stopped, with the data toggle the channel
+ * reports, until a short packet or len ends the transfer. If the device
+ * stays silent for ms inside a burst, the bytes so far are returned and
+ * *cut is set. len must be a multiple of the max packet size.
+ */
+int usb_bulk_in_burst(const struct usb_ep *ep, uint32_t *pid, uint32_t len, uint32_t ms, bool *cut) {
+	uint8_t *d = dma_buf(true);
+	uint32_t mps = ep->mps ? ep->mps : 512u;
+	if (len > USB_DMA_BYTES || len % mps)
+		return -2;
+	uint32_t done = 0, t_nak = 0;
+	*cut = false;
+	for (;;) {
+		uint32_t left = len - done;
+		HCCHAR(CH) = (mps & 0x7ffu) | (ep->ep & 0xfu) << 11 | HCCHAR_EPDIR_IN | (ep->type & 3u) << 18 |
+		             1u << 20 | (ep->addr & 0x7fu) << 22;
+		HCSPLT(CH) = 0;
+		HCTSIZ(CH) = (left & 0x7ffffu) | ((left / mps) & 0x3ffu) << 19 | (*pid & 3u) << 29;
+		HCDMA(CH) = (uint32_t)(d + done);
+		HCINT(CH) = 0x3fffu;
+		HCINTMSK(CH) = 0;
+		HCCHAR(CH) |= HCCHAR_CHENA;
+		if (!wait_set(&HCINT(CH), HCINT_CHHLTD, 500000)) {
+			/* halt the channel before anyone programs it again */
+			HCCHAR(CH) |= HCCHAR_CHDIS | HCCHAR_CHENA;
+			wait_set(&HCINT(CH), HCINT_CHHLTD, 10000);
+			return -3;
+		}
+		uint32_t st = HCINT(CH), ts = HCTSIZ(CH);
+		g_xfers++;
+		uint32_t rem = ts & 0x7ffffu;
+		if (rem > left) {
+			if (g_dma_odd++ < 5)
+				printf("usb: odd HCTSIZ %08X for len %u (burst, transfer %u)\n", ts, left, g_xfers);
+			rem = left;
+		}
+		*pid = (ts >> 29) & 3u;
+		done += left - rem;
+		if (st & HCINT_XFERCOMPL)
+			return (int)done;
+		if (st & HCINT_STALL)
+			return -4;
+		if (!(st & (HCINT_NAK | HCINT_FRMOVRUN)))
+			return -5; /* transaction error, babble, data toggle */
+		if (!done)
+			return 0; /* nothing to send yet */
+		if (!t_nak)
+			t_nak = timer_us() | 1u;
+		else if (timer_us() - t_nak > ms * 1000u) {
+			*cut = true;
+			return (int)done;
+		}
+		udelay(20);
+	}
 }
 
 /*
