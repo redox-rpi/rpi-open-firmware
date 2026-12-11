@@ -18,7 +18,9 @@
 #                       only; used where the redox-rpi clone has it
 #
 # With --speed the card is the fast-boot card (#44): no autologin,
-# experiment rpi-fb for the display driver choice, and after step 3 the
+# experiment rpi-fb for the display driver choice, experiment boot-time
+# (init clears /tmp itself and starts services in parallel; needs
+# redox-rpi#1074 in the clone), and after step 3 the
 # root on partition 2 is made minimal as redox-rpi's console-image.sh
 # --minimal does (config/console-prune.txt and console-prune-minimal.txt,
 # every ELF file stripped), without the services in speed-units.txt; the
@@ -122,7 +124,8 @@ if [ "$speed" = yes ]; then
 	[ -f "$HERE/redox-rpi/speed-units.txt" ] || die "redox-rpi/speed-units.txt missing"
 	[ "$silent" = no ] || grep -q 'SILENT' "$redox"/patches/experiments/quiet-boot/kernel/*.patch ||
 		die "$redox has no SILENT in experiment quiet-boot (redox-rpi#1065)"
-	EXPERIMENTS+=(rpi-fb)
+	[ -d "$redox/patches/experiments/boot-time" ] || die "$redox has no experiment boot-time"
+	EXPERIMENTS+=(rpi-fb boot-time)
 	OPTIONAL=(boot-no-errors)
 fi
 for e in "${OPTIONAL[@]}"; do
