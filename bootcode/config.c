@@ -20,6 +20,8 @@
  *   diag_period=US       ours, not Broadcom's: start the display sampler
  *                        (diag.c, #66) before the ARM, one record per US
  *   diag_axi=1           ours: the sampler also reads the AXI bus counters
+ *   arm_freq=MHZ         top ARM clock for the mailbox (the governor), as
+ *                        Broadcom's; 600..1400, the Zero 2 W stays at 1000
  *
  * Filters: a [section] line decides whether the lines after it apply.
  * [all] applies everything again. A model filter ([pi3], [pi3+], [pi02],
@@ -223,6 +225,12 @@ void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board
 		} else if (eq && word_is(k, kn, "diag_axi")) {
 			uint32_t x;
 			c->diag_axi = number(v, vn, &x) && x != 0;
+		} else if (eq && word_is(k, kn, "arm_freq")) {
+			uint32_t x;
+			if (number(v, vn, &x) && x >= 600 && x <= 1400)
+				c->arm_freq = x;
+			else
+				note("arm_freq is not 600..1400: ", v, vn, "");
 		} else if (eq && word_is(k, kn, "cmdline")) {
 			copy_word(c->cmdline, sizeof c->cmdline, v, vn, "cmdline");
 		} else if (eq && word_is(k, kn, "dtoverlay")) {

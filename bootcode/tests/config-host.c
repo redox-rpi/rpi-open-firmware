@@ -24,6 +24,6 @@ int main(int argc, char **argv) {
 	       c.unknown_filters, c.temp_limit, c.uart_2ndstage);
 	for (uint32_t i = 0; i < c.n_overlays; i++)
 		printf("%s%s", i ? "," : "", c.overlay[i]);
-	printf(" diag=%u axi=%d boarddtb=%s\n", c.diag_period, c.diag_axi, cfg_board_dtb((uint32_t)strtoul(argv[2], NULL, 16)));
+	printf(" diag=%u axi=%d armfreq=%u boarddtb=%s\n", c.diag_period, c.diag_axi, c.arm_freq, cfg_board_dtb((uint32_t)strtoul(argv[2], NULL, 16)));
 	return 0;
 }

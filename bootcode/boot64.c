@@ -483,6 +483,14 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 #endif
 	static struct boot_cfg cfg;
 	read_config(&cfg);
+	/* arm_freq= (Broadcom's key): the top clock for the governor; the
+	 * Zero 2 W's 1000 MHz cap stays on top of it */
+	if (cfg.arm_freq) {
+		arm_max_mhz = cfg.arm_freq;
+		if (board_type() == BOARD_ZERO2W && arm_max_mhz > 1000u)
+			arm_max_mhz = 1000u;
+		printf("boot64: arm_freq, ARM clock at most %u MHz\n", arm_max_mhz);
+	}
 	if (!kernel)
 		kernel = cfg.kernel;
 	if (!load_armstub(&cfg))

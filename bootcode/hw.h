@@ -127,6 +127,7 @@ struct boot_cfg {
 	uint32_t n_overlays, unknown_filters;
 	uint32_t diag_period; /* diag_period=US: start the sampler at boot (#66) */
 	bool diag_axi;        /* diag_axi=1: with AXI bus counters */
+	uint32_t arm_freq;    /* arm_freq=MHZ: top ARM clock, 0 = default */
 	uint32_t temp_limit; /* temp_limit= in C, 0 = not set (#108) */
 	bool uart_2ndstage;  /* uart_2ndstage=1: the firmware's boot log on serial (#86) */
 };
