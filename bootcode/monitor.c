@@ -71,6 +71,10 @@
  *   regs           clock/PLL/GPIO registers next to start.elf's -> ok regs N
  *   vpuclk D       VPU clock PLLC CORE0 / D (3..8; 4 = 250 MHz) -> ok vpuclk
  *   temp           SoC temperature (rof #108) -> ok temp N mC, throttled F, ARM K kHz
+ *   v3d            power V3D (GRAFX domain, clock, reset, AXI bridges) and
+ *                  check its IDENT (rof #66) -> ok v3d K kHz, or err v3d
+ *   v3dpc E US     the 16 performance counters on events E..E+15 (mod 30)
+ *                  for US microseconds, all hex -> v3d lines, ok v3dpc
  *   armmax M       top ARM clock for the mailbox in MHz, hex (258..578;
  *                  4B0 = 1200, the default; 578 = 1400) -> ok armmax
  *   armsw L H N    switch the ARM clock between L and H MHz N times, as the
@@ -528,6 +532,11 @@ static bool run(int argc, char **argv) {
 	} else if (!strcmp_s(c, "armmax") && n == 1 && a[0] >= 600 && a[0] <= 1400) {
 		arm_max_mhz = a[0];
 		printf("ok armmax %u MHz\n", arm_max_mhz);
+	} else if (!strcmp_s(c, "v3d") && n == 0) {
+		if (v3d_power_on())
+			printf("ok v3d %u kHz\n", v3d_khz());
+	} else if (!strcmp_s(c, "v3dpc") && n == 2 && a[0] < 30 && a[1] > 0 && a[1] <= 10000000) {
+		v3d_counters(a[0], a[1]);
 	} else if (!strcmp_s(c, "temp") && n == 0) {
 		int32_t mc = thermal_mc();
 		printf("ok temp %d mC, throttled %08X, ARM %u kHz\n", (int)mc, thermal_flags(), arm_khz());
@@ -579,7 +588,7 @@ static bool run(int argc, char **argv) {
 	} else if (!strcmp_s(c, "diagdump") && n == 1) {
 		diag_dump(a[0]);
 	} else if ((!strcmp_s(c, "help") || !strcmp_s(c, "?")) && n == 0) {
-		printf("r A | w A V | s A M | c A M | d A N | l A N [C] | crc A N | g A [r0..r3] | chain A N [R] | arm [M] | sd | sdr L A N | ls | fl NAME A | i2cscan | i2cr A R N | i2cw A R V | exp | usbon | usb | eth [IP [F]] | dhcp [F] | tftp IP FILE ADDR [B [W]] | hdmi [RGB] | hdmistat | diag US(hex, 0 off) | diagdump N | bs | regs | vpuclk D | armmax M | armsw L H N | temp | boot64 [K [DTB]] | reset | boot\n");
+		printf("r A | w A V | s A M | c A M | d A N | l A N [C] | crc A N | g A [r0..r3] | chain A N [R] | arm [M] | sd | sdr L A N | ls | fl NAME A | i2cscan | i2cr A R N | i2cw A R V | exp | usbon | usb | eth [IP [F]] | dhcp [F] | tftp IP FILE ADDR [B [W]] | hdmi [RGB] | hdmistat | diag US(hex, 0 off) | diagdump N | bs | regs | vpuclk D | armmax M | armsw L H N | temp | v3d | v3dpc E US | boot64 [K [DTB]] | reset | boot\n");
 		printf("ok\n");
 	} else {
 		drain_input();

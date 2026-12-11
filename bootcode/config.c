@@ -15,6 +15,8 @@
  *                        parameters are not supported (a message)
  *   dtparam=...          not supported (a message)
  *   cmdline=NAME         default cmdline.txt
+ *   uart_2ndstage=1      the firmware's boot log on the serial line; a
+ *                        release build is quiet without it (#86)
  *   diag_period=US       ours, not Broadcom's: start the display sampler
  *                        (diag.c, #66) before the ARM, one record per US
  *
@@ -238,6 +240,10 @@ void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board
 			uint32_t x;
 			if (number(v, vn, &x))
 				c->temp_limit = x;
+		} else if (eq && word_is(k, kn, "uart_2ndstage")) {
+			uint32_t x;
+			if (number(v, vn, &x))
+				c->uart_2ndstage = x != 0;
 		} else if (eq && word_is(k, kn, "dtparam")) {
 			note("dtparam not supported: ", v, vn, "");
 		} else if (word_is(k, kn, "include") || word_is(k, kn, "os_prefix")) {

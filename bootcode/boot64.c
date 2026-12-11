@@ -341,9 +341,11 @@ static void read_config(struct boot_cfg *c) {
 	if (n < 0) {
 		printf("boot64: no %s, defaults\n", BOOT_CONFIG);
 		cfg_parse(c, "", 0, board_type(), 0, 0);
+		con_config(false);
 		return;
 	}
 	cfg_parse(c, (const char *)B64_INITRD, (uint32_t)n, board_type(), GP_LEV0, GP_LEV1);
+	con_config(c->uart_2ndstage);
 	printf("boot64: %s: kernel %s, initramfs %s, armstub %s, device_tree %s, %u overlays%s\n", BOOT_CONFIG,
 	       c->kernel, c->initramfs[0] ? c->initramfs : "-", c->armstub[0] ? c->armstub : "built-in",
 	       c->device_tree_set ? (c->device_tree[0] ? c->device_tree : "none") : "default", c->n_overlays,
@@ -529,6 +531,7 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 	/* printed before the start: the ARM's first line came in the middle of
 	 * it otherwise (Pi test 466: "rpi-boot-stub: devicok boot64") */
 	printf("ok boot64, the serial line is the ARM's now\n");
+	arm_start_mhz = arm_max_mhz; /* full speed from the first instruction (#44) */
 	if (arm_start(true))
 		mbox_serve();
 	printf("err boot64: the ARM did not start\n");

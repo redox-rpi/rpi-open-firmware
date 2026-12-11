@@ -56,6 +56,7 @@ void exception_fatal(uint32_t num, const uint32_t *sp) {
 	const char *name = num < sizeof(exc_name) / sizeof(exc_name[0]) ? exc_name[num]
 	                   : num >= 32 ? "interrupt" : "unknown";
 	/* the CPU pushed sr and pc; the stub's bl changed nothing below sp */
+	con_loud();
 	printf("\nEXCEPTION %u (%s): sr 0x%08X pc 0x%08X sp %p\n", num, name, sp[0], sp[1], sp);
 	/* which interrupt it was (Test 706): the controllers' status and masks */
 	printf("IC0 C %08X S %08X SRC %08X %08X  IC1 C %08X S %08X SRC %08X %08X\n", IC0_C, IC0_S,
@@ -75,6 +76,7 @@ void exception_fatal(uint32_t num, const uint32_t *sp) {
 void panic(const char *fmt, ...) {
 	va_list ap;
 	va_start(ap, fmt);
+	con_loud();
 	printf("\nPANIC: ");
 	vprintf(fmt, ap);
 	printf("\n");
@@ -155,6 +157,9 @@ void bootcode_main(uint32_t cpuid) {
 	vectors_init();
 	clock_init();
 	uart_init();
+#if BOOT
+	con_buffer(); /* until config.txt says uart_2ndstage=1 (#86) */
+#endif
 
 	printf("\n\nredox-rpi bootcode " BUILD_ID " (" VARIANT ")\n");
 	printf("VPU cpuid 0x%X\n", cpuid);
@@ -197,6 +202,7 @@ void bootcode_main(uint32_t cpuid) {
 	/* the SD card only if the network boot fails (boot64, fat_mount) */
 	bs_start("bootcode " BUILD_ID, ", SDRAM ready", 10);
 	boot64(BOOT_KERNEL, NULL, 0);
+	con_loud();
 	printf("boot failed: see the line above; nothing else to try\n");
 	bs_fail("boot failed, see the serial line", 0);
 #elif BOOT
@@ -207,6 +213,7 @@ void bootcode_main(uint32_t cpuid) {
 	} else {
 		bs_fail("no SD card", 0);
 	}
+	con_loud();
 	printf("boot failed: see the line above; nothing else to try\n");
 	bs_fail("boot failed, see the serial line", 0);
 #endif
