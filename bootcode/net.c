@@ -262,6 +262,7 @@ static bool net_up(void) {
 		printf("err net: no LAN7800 (0424:7800) found\n");
 		return false;
 	}
+	g_net_t[NT_USB] = timer_us();
 	if (!lan78xx_start(dev, 5000, g_link_flags))
 		return false;
 	memcpy(g_mac, lan78xx_mac(), 6);
@@ -369,6 +370,7 @@ bool net_dhcp(void) {
 		if (!dhcp_wait(xid, 5, 2000000u, &yi))
 			continue;
 		g_ip = yi;
+		g_net_t[NT_DHCP] = timer_us();
 		printf("net: DHCP in %u ms: IP ", (timer_us() - t0) / 1000u);
 		net_print_ip(g_ip);
 		printf(", mask ");

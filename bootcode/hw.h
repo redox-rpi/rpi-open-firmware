@@ -170,6 +170,10 @@ bool mbox_fb_test(uint32_t w, uint32_t h, uint32_t depth, uint32_t order, uint32
 
 /* power.c (monitor builds): image and USB power domains, USB PHY */
 bool usb_power_on(void);
+/* network boot steps (#156): timer_us() at the end of each, set where it
+ * ends (power.c, net.c, lan78xx.c), printed by boot64 at "network up" */
+enum { NT_START, NT_POWER, NT_USB, NT_LAN, NT_LINK, NT_DHCP, NT_N };
+extern uint32_t g_net_t[NT_N];
 /* power.c: V3D powered and its performance counters (rof #66, monitor) */
 bool v3d_power_on(void);
 uint32_t v3d_khz(void);

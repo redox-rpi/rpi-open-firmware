@@ -34,6 +34,7 @@ bool lan78xx_start(const struct usb_dev *d, uint32_t l, uint32_t f) { (void)d; (
 static const uint8_t mac[6] = {0xb8, 0x27, 0xeb, 1, 2, 3};
 const uint8_t *lan78xx_mac(void) { return mac; }
 void lan78xx_stop(void) {}
+uint32_t g_net_t[NT_N]; /* power.c */
 #include "net.h"
 #include "../net.c"
 
