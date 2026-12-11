@@ -44,6 +44,8 @@
 #define XHVS_LIST_WORD 16 /* our display lists: two slots, the HVS reads one */
 #define XHVS_LIST_WORD2 32 /* while hdmi_fb() writes the other (step 2) */
 #define XHVS_DISPSTAT R(0x7e400004)
+#define XHVS_DISPECTRL R(0x7e40000c)
+#define XHVS_DISPEOLN R(0x7e400018)
 #define XHVS_DISPSTAT_EUFLOW1 (1u << 17) /* channel 1 underflow (vc4_regs.h EUFLOW(1)) */
 #define XCTL0_VALID (1u << 30)
 
@@ -221,8 +223,18 @@ static bool g_running;                   /* hdmi_on() succeeded */
 
 /* HVS channel 1: an empty display list over a background fill colour */
 static void hvs_channel(uint32_t rgb) {
-	if (!(XHVS_DISPCTRL & XHVS_DISPCTRL_EN))
-		XHVS_DISPCTRL = 0x9a0c0000u; /* as start.elf, without its interrupt enables */
+	/*
+	 * The global registers as start.elf leaves them (Test 148, socdump
+	 * under start.elf): DISPCTRL with its interrupt and error enables,
+	 * DISPECTRL and DISPEOLN. With DISPCTRL 0x9a0c0000 and the others
+	 * never written, the first ARM write to an HVS register (vc4d
+	 * clearing DISPSTAT) raised an SError while its reads worked (#159).
+	 * The VPU leaves its own interrupts masked, so the enables reach only
+	 * the ARM's interrupt controller, where a driver asks for them.
+	 */
+	XHVS_DISPCTRL = 0x9a0c0fffu;
+	XHVS_DISPECTRL = 0x71bf0000u;
+	XHVS_DISPEOLN = 0x00010600u;
 	XHVS_DLIST(XHVS_LIST_WORD) = XHVS_DLIST_END;
 	XHVS_DISPBASE1 = 0x3c8f0800u; /* COB 2048..15503, as start.elf */
 	XHVS_DISPLIST1 = XHVS_LIST_WORD;
@@ -231,8 +243,9 @@ static void hvs_channel(uint32_t rgb) {
 	XHVS_DISPCTRL1 = 0;
 	XHVS_DISPBKGND1 = XHVS_BKGND_FILL | (rgb & 0xffffff);
 	XHVS_DISPCTRL1 = XHVS_CHAN_EN | (XMODE_W << 12) | XMODE_H;
-	HLOG("hdmi: HVS DISPCTRL %08X, channel 1 %08X background %08X\n", XHVS_DISPCTRL, XHVS_DISPCTRL1,
-	       XHVS_DISPBKGND1);
+	XHVS_DISPSTAT = XHVS_DISPSTAT; /* write-1-to-clear: no status left over, as start.elf */
+	HLOG("hdmi: HVS DISPCTRL %08X DISPECTRL %08X DISPEOLN %08X DISPSTAT %08X, channel 1 %08X background %08X\n",
+	     XHVS_DISPCTRL, XHVS_DISPECTRL, XHVS_DISPEOLN, XHVS_DISPSTAT, XHVS_DISPCTRL1, XHVS_DISPBKGND1);
 }
 
 /* a line before each step: if a register access hangs the bus, the last
