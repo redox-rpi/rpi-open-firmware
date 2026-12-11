@@ -277,3 +277,121 @@ bool usb_power_on(void) {
 	lan_reset_pulse_end();
 	return true;
 }
+
+/*
+ * V3D, the 3D unit (rof #66 step 1): power it and read its performance
+ * counters from the monitor. Order as Linux's bcm2835-power driver does it
+ * (GPLv2): the GRAFX domain on (POWUP, POWOK with the inrush current
+ * stepped up, ISPOW, MEMREP and MRDONE, ISFUNC), then the V3D clock on
+ * for a moment and off, the V3D reset released (PM_GRAFX V3DRSTN), the
+ * clock on again, and the two async AXI bridges started (master, then
+ * slave: STOP request cleared, wait until the ACK goes). The clock comes
+ * from PLLC CORE0, the VPU's own source, at about 250 MHz. Register
+ * layout of the counters from the VideoCore IV 3D architecture reference
+ * guide: 16 counters, each set to one of 30 events. New code.
+ */
+#define V3R_REG(o) HW_REGISTER_RW(0x7ec00000u + (o))
+#define V3R_IDENT0 V3R_REG(0x000)
+#define V3R_IDENT1 V3R_REG(0x004)
+#define V3R_IDENT2 V3R_REG(0x008)
+#define V3R_PCTRC V3R_REG(0x670)
+#define V3R_PCTRE V3R_REG(0x674)
+#define V3R_PCTR(n) V3R_REG(0x680 + 8u * (n))
+#define V3R_PCTRS(n) V3R_REG(0x684 + 8u * (n))
+#define V3R_PCTRE_EN 0x80000000u
+#define ASB_REQ_STOP 0x1u
+#define ASB_ACK 0x2u
+#define V3R_TARGET_KHZ 250000u
+
+static bool grafx_power_on(void) {
+	volatile uint32_t *reg = (volatile uint32_t *)&PM_GRAFX;
+	if (PM_GRAFX & PM_GRAFX_ISFUNC_SET)
+		return true;
+	uint32_t pmv = (PM_GRAFX & ~PM_CFG_MASK) | PM_PASSWORD;
+	pm_set(reg, &pmv, PM_GRAFX_POWUP_SET);
+	if (!pm_powok(reg, &pmv))
+		return false;
+	pm_set(reg, &pmv, PM_GRAFX_ISPOW_SET);
+	pm_set(reg, &pmv, PM_GRAFX_MEMREP_SET);
+	if (!pm_wait(reg, PM_GRAFX_MRDONE_SET))
+		return false;
+	pm_set(reg, &pmv, PM_GRAFX_ISFUNC_SET);
+	return true;
+}
+
+static void v3d_clock(bool on) {
+	if (!on) {
+		CM_V3DCTL = CM_PASSWORD | (CM_V3DCTL & 0xfu);
+		for (int i = 0; i < 1000 && (CM_V3DCTL & CM_V3DCTL_BUSY_SET); i++)
+			udelay(1);
+		return;
+	}
+	uint32_t core0 = core_khz() * ((CM_VPUDIV >> 12) & 0xfffu); /* PLLC CORE0 */
+	uint32_t div = (core0 + V3R_TARGET_KHZ - 1) / V3R_TARGET_KHZ;
+	CM_V3DCTL = CM_PASSWORD | CM_SRC_PLLC_CORE0;
+	CM_V3DDIV = CM_PASSWORD | ((div ? div : 1) << 12);
+	CM_V3DCTL = CM_PASSWORD | CM_SRC_PLLC_CORE0 | CM_V3DCTL_ENAB_SET;
+	udelay(1);
+}
+
+static bool asb_start(volatile uint32_t *asb) {
+	*asb = PM_PASSWORD | (*asb & ~ASB_REQ_STOP);
+	for (int i = 0; i < 1000; i++) {
+		if (!(*asb & ASB_ACK))
+			return true;
+		udelay(1);
+	}
+	return false;
+}
+
+uint32_t v3d_khz(void) {
+	uint32_t div = (CM_V3DDIV >> 12) & 0xfffu;
+	if (!(CM_V3DCTL & CM_V3DCTL_ENAB_SET) || !div)
+		return 0;
+	return core_khz() * ((CM_VPUDIV >> 12) & 0xfffu) / div;
+}
+
+bool v3d_power_on(void) {
+	if (!grafx_power_on()) {
+		printf("err v3d: GRAFX domain did not come up, PM_GRAFX %08X\n", PM_GRAFX);
+		return false;
+	}
+	if (!(PM_GRAFX & PM_GRAFX_V3DRSTN_SET)) {
+		v3d_clock(true); /* 32 clocks for the reset to reach every part */
+		v3d_clock(false);
+		PM_GRAFX = PM_PASSWORD | PM_GRAFX | PM_GRAFX_V3DRSTN_SET;
+	}
+	v3d_clock(true);
+	if (!asb_start((volatile uint32_t *)&ASB_V3D_M_CTRL) ||
+	    !asb_start((volatile uint32_t *)&ASB_V3D_S_CTRL)) {
+		printf("err v3d: AXI bridge did not start, M %08X S %08X\n", ASB_V3D_M_CTRL,
+		       ASB_V3D_S_CTRL);
+		return false;
+	}
+	uint32_t id = V3R_IDENT0;
+	printf("v3d: PM_GRAFX %08X, clock %u kHz, IDENT %08X %08X %08X\n", PM_GRAFX, v3d_khz(), id,
+	       V3R_IDENT1, V3R_IDENT2);
+	if ((id & 0x00ffffffu) != 0x00443356u) { /* "V3D" */
+		printf("err v3d: IDENT0 %08X is not V3D\n", id);
+		return false;
+	}
+	return true;
+}
+
+/* counters 0..15 on events first..first+15, for us microseconds */
+void v3d_counters(uint32_t first, uint32_t us) {
+	if (!(PM_GRAFX & PM_GRAFX_ISFUNC_SET) || !v3d_khz()) {
+		printf("err v3d: off, run v3d first\n");
+		return;
+	}
+	V3R_PCTRE = 0;
+	for (uint32_t n = 0; n < 16; n++)
+		V3R_PCTRS(n) = (first + n) % 30u;
+	V3R_PCTRC = 0xffffu;
+	V3R_PCTRE = V3R_PCTRE_EN | 0xffffu;
+	udelay(us);
+	V3R_PCTRE = 0;
+	for (uint32_t n = 0; n < 16; n++)
+		printf("v3d: event %2u %u\n", (first + n) % 30u, V3R_PCTR(n));
+	printf("ok v3dpc %u us\n", us);
+}

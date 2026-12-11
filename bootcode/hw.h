@@ -38,6 +38,10 @@ void udelay(uint32_t us);
 /* uart.c */
 void uart_init(void);
 void uart_putc(char c);
+/* printf.c: quiet release console until config.txt says uart_2ndstage=1 (rof #86) */
+void con_buffer(void);
+void con_loud(void);
+void con_config(bool verbose);
 int uart_getc_timeout(uint32_t timeout_us);
 
 /* printf.c: no format attribute, because uint32_t is long on VC4 while
@@ -72,6 +76,7 @@ void watchdog_reset(void) __attribute__((noreturn));
 bool arm_start(bool aarch64);
 extern uint32_t arm_max_mhz;
 uint32_t arm_set_mhz(uint32_t mhz);
+extern uint32_t arm_start_mhz; /* the ARM starts at this clock, 0 = 469 MHz (#44) */
 uint32_t arm_khz(void);
 void arm_switch_test(uint32_t lo, uint32_t hi, uint32_t n);
 
@@ -120,6 +125,7 @@ struct boot_cfg {
 	uint32_t diag_period; /* diag_period=US: start the sampler at boot (#66) */
 	bool diag_axi;        /* diag_axi=1: with AXI bus counters */
 	uint32_t temp_limit; /* temp_limit= in C, 0 = not set (#108) */
+	bool uart_2ndstage;  /* uart_2ndstage=1: the firmware's boot log on serial (#86) */
 };
 void cfg_defaults(struct boot_cfg *c);
 void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board_type, uint32_t lev0, uint32_t lev1);
@@ -164,6 +170,10 @@ bool mbox_fb_test(uint32_t w, uint32_t h, uint32_t depth, uint32_t order, uint32
 
 /* power.c (monitor builds): image and USB power domains, USB PHY */
 bool usb_power_on(void);
+/* power.c: V3D powered and its performance counters (rof #66, monitor) */
+bool v3d_power_on(void);
+uint32_t v3d_khz(void);
+void v3d_counters(uint32_t first, uint32_t us);
 bool image_domain_on(void);
 
 /* the ARM's framebuffer as the mailbox describes it (mbox.c g_fb) */
