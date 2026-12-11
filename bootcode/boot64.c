@@ -86,6 +86,9 @@ static char g_prefix[40]; /* "1a2b3c4d/", the build's TFTP_DIR= and "/", or "" *
 #ifndef TFTP_PORT
 #define TFTP_PORT 69u
 #endif
+/* tftp_blksize= and tftp_window= in config.txt change them for the
+ * files after config.txt (#120) */
+static uint32_t g_tftp_blk = TFTP_BLKSIZE, g_tftp_win = TFTP_WINDOW;
 
 static bool net_start(void) {
 	bs_step(15, "network boot: ", "USB and Ethernet");
@@ -155,7 +158,7 @@ static int32_t src_load(const char *name, uint32_t addr, uint32_t max) {
 		for (const char *q = name; *q && k < sizeof path - 1; q++)
 			path[k++] = *q;
 		path[k] = 0;
-		int n = net_tftp(g_server, TFTP_PORT, path, (uint8_t *)addr, max, TFTP_BLKSIZE, TFTP_WINDOW);
+		int n = net_tftp(g_server, TFTP_PORT, path, (uint8_t *)addr, max, g_tftp_blk, g_tftp_win);
 		return n;
 	}
 #endif
@@ -463,6 +466,15 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 #endif
 	static struct boot_cfg cfg;
 	read_config(&cfg);
+#if NETBOOT
+	if (g_net && (cfg.tftp_blksize || cfg.tftp_window)) {
+		if (cfg.tftp_blksize)
+			g_tftp_blk = cfg.tftp_blksize;
+		if (cfg.tftp_window)
+			g_tftp_win = cfg.tftp_window;
+		printf("boot64: TFTP blksize %u, window %u (config.txt)\n", g_tftp_blk, g_tftp_win);
+	}
+#endif
 	if (!kernel)
 		kernel = cfg.kernel;
 	if (!load_armstub(&cfg))

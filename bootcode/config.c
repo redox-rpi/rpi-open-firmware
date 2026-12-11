@@ -17,6 +17,11 @@
  *   cmdline=NAME         default cmdline.txt
  *   uart_2ndstage=1      the firmware's boot log on the serial line; a
  *                        release build is quiet without it (#86)
+ *   tftp_blksize=N       ours, not Broadcom's: the TFTP block size for the
+ *                        files after config.txt in a network boot, 512..65464
+ *                        (#120; the build's default is 8192)
+ *   tftp_window=N        ours: the TFTP windowsize asked for, 1..64; a
+ *                        server without the option sends one block per ACK
  *
  * Filters: a [section] line decides whether the lines after it apply.
  * [all] applies everything again. A model filter ([pi3], [pi3+], [pi02],
@@ -232,6 +237,14 @@ void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board
 			uint32_t x;
 			if (number(v, vn, &x))
 				c->temp_limit = x;
+		} else if (eq && word_is(k, kn, "tftp_blksize")) {
+			uint32_t x;
+			if (number(v, vn, &x))
+				c->tftp_blksize = x < 512 ? 512 : x > 65464 ? 65464 : x;
+		} else if (eq && word_is(k, kn, "tftp_window")) {
+			uint32_t x;
+			if (number(v, vn, &x))
+				c->tftp_window = x < 1 ? 1 : x > 64 ? 64 : x;
 		} else if (eq && word_is(k, kn, "uart_2ndstage")) {
 			uint32_t x;
 			if (number(v, vn, &x))

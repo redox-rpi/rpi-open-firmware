@@ -3,21 +3,42 @@
  * host (rof #120): plain blocks, IP fragments in and out of order, a lost
  * fragment, block counter wrap. Run: bootcode/tests/net-test.sh.
  *
+ * With "--server NAME PORT FILE [REQUEST]": against a real TFTP server on 127.0.0.1:PORT
+ * instead (tftpd-hpa as on the build host, or tests/tftp-server.py with
+ * windowsize). The fake LAN7800 turns net.c's frames into UDP datagrams
+ * on a socket and the server's datagrams into IP fragments again, as the
+ * wire delivers them.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
+#define _POSIX_C_SOURCE 200809L /* clock_gettime, sockets for --server */
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <time.h>
+#include <poll.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 /* what net.c needs from the rest of the bootcode */
 #include "../hw.h"
 #include "../usb.h"
 #include "../lan78xx.h"
 static uint32_t fake_us;
-static uint32_t fake_timer_us(void) { return fake_us += 3; }
+static int g_real; /* --server: a real server, real time */
+static uint32_t fake_timer_us(void) {
+	if (g_real) {
+		struct timespec ts;
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		return (uint32_t)(ts.tv_sec * 1000000u + ts.tv_nsec / 1000u);
+	}
+	return fake_us += 3;
+}
 #define timer_us fake_timer_us
 uint32_t board_serial(void) { return 0x12345678u; }
 uint32_t crc32(const volatile uint8_t *p, uint32_t n) {
@@ -95,6 +116,31 @@ static void send_window(void) {
 		send_udp(pkt, 4 + len);
 	}
 }
+/* ---- the bridge to a real server (--server) ---- */
+static int g_sock = -1;
+static uint32_t g_srv_port;
+static void real_send(const uint8_t *u) {
+	uint32_t dport = u[2] << 8 | u[3], ulen = u[4] << 8 | u[5];
+	cport = u[0] << 8 | u[1];
+	struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+	a.sin_port = htons(dport == 69 ? g_srv_port : dport);
+	if (sendto(g_sock, u + 8, ulen - 8, 0, (struct sockaddr *)&a, sizeof a) < 0)
+		perror("sendto");
+}
+static void real_poll(void) {
+	static uint8_t buf[70000];
+	struct pollfd pf = {.fd = g_sock, .events = POLLIN};
+	if (poll(&pf, 1, 1) <= 0)
+		return;
+	struct sockaddr_in a;
+	socklen_t al = sizeof a;
+	ssize_t n = recvfrom(g_sock, buf, sizeof buf, 0, (struct sockaddr *)&a, &al);
+	if (n <= 0)
+		return;
+	sport = ntohs(a.sin_port); /* the server's transfer port */
+	send_udp(buf, (uint32_t)n);
+}
+
 int lan78xx_send(const void *frame, uint32_t len) {
 	const uint8_t *f = frame;
 	uint32_t type = f[12] << 8 | f[13];
@@ -107,6 +153,10 @@ int lan78xx_send(const void *frame, uint32_t len) {
 		return 0;
 	}
 	const uint8_t *u = f + 34, *t = u + 8;
+	if (g_real) {
+		real_send(u);
+		return 0;
+	}
 	uint32_t dport = u[2] << 8 | u[3], op = t[0] << 8 | t[1];
 	if (dport == 69 && op == 1) {
 		cport = u[0] << 8 | u[1];
@@ -145,6 +195,8 @@ int lan78xx_send(const void *frame, uint32_t len) {
 }
 int lan78xx_recv_ref(const uint8_t **frame) {
 	static uint8_t dma[2048] __attribute__((aligned(4)));
+	if (qh == qt && g_real)
+		real_poll();
 	if (qh == qt)
 		return 0;
 	memcpy(dma + 10, q[qh % 4096].b, q[qh % 4096].n);
@@ -166,7 +218,50 @@ static int run(const char *name, uint32_t size, uint32_t blk, uint32_t win, int 
 	return ok ? 0 : 1;
 }
 
-int main(void) {
+/* the file from a real server: what it loads must equal the file on disk */
+static int run_real(const char *name, const char *path, const char *req, uint32_t blk, uint32_t win) {
+	static uint8_t out[1 << 26];
+	FILE *fp = fopen(path, "rb");
+	if (!fp) { perror(path); return 1; }
+	uint8_t *want = malloc(1 << 26);
+	uint32_t size = (uint32_t)fread(want, 1, 1 << 26, fp);
+	fclose(fp);
+	memset(out, 0xEE, size + 64);
+	mode = 0; ipid = 0; qh = qt = 0;
+	g_ip = ME; g_mask = 0xffffff00u; g_up = true;
+	uint32_t t0 = fake_timer_us();
+	int n = net_tftp(SRV, 69, req, out, size + 16, blk, win);
+	uint32_t ms = (fake_timer_us() - t0) / 1000u;
+	int ok = n == (int)size && !memcmp(out, want, size) && out[size] == 0xEE;
+	printf("%s %s: size %u blk %u win %u -> %d in %u ms\n", ok ? "ok  " : "FAIL", name, size, blk, win, n, ms);
+	free(want);
+	return ok ? 0 : 1;
+}
+
+static int real_main(const char *server, uint32_t port, const char *path, const char *req) {
+	g_real = 1;
+	g_srv_port = port;
+	g_sock = socket(AF_INET, SOCK_DGRAM, 0);
+	struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+	if (g_sock < 0 || bind(g_sock, (struct sockaddr *)&a, sizeof a) < 0) { perror("socket"); return 1; }
+	int fail = 0;
+	static const uint32_t cases[][2] = {
+		{512, 1}, {1468, 1}, {8192, 1}, {11680, 1}, {16384, 1}, {65464, 1}, {1468, 16}, {8192, 4},
+	};
+	for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+		char name[64];
+		snprintf(name, sizeof name, "%s", server);
+		fail |= run_real(name, path, req, cases[i][0], cases[i][1]);
+	}
+	printf(fail ? "net-test %s: FAIL\n" : "net-test %s: all ok\n", server);
+	return fail;
+}
+
+int main(int argc, char **argv) {
+	/* --server NAME PORT FILE [REQUEST]: REQUEST is the name the server is
+	 * asked for, FILE by default */
+	if ((argc == 5 || argc == 6) && !strcmp(argv[1], "--server"))
+		return real_main(argv[2], (uint32_t)atoi(argv[3]), argv[4], argc == 6 ? argv[5] : argv[4]);
 	int fail = 0;
 	fail |= run("plain 1468", 1000000, 1468, 1, 0);
 	fail |= run("plain window 16", 1000000, 1468, 16, 0);
