@@ -389,7 +389,12 @@ bool arm_start(bool aarch64) {
 	 */
 	ARM_CONTROL0 |= 0x008 | ARM_C0_APROTSYST | ARM_C0_SIZ1G | ARM_C0_FULLPERI |
 	                (aarch64 ? ARM_C0_AARCH64 : 0);
-	ARM_CONTROL1 |= ARM_C1_PERSON;
+	/*
+	 * ARM_CONTROL1 PERSON stays 0, as start.elf leaves it (the ARM reads
+	 * 0 at 0x3f00b440 under start.elf, 0x100 under rof before #159). With
+	 * it set, the ARM's first write to the HVS raised an SError while its
+	 * reads and its writes to other peripherals worked (Tests 939, 950).
+	 */
 
 	arm_clock();
 	if (arm_start_mhz)
@@ -406,8 +411,9 @@ bool arm_start(bool aarch64) {
 		udelay(30);
 	}
 	arm_release_reset();
-	printf("ok arm %s, ARM_ID %08X, C0 %08X, PM_PROC %08X, entry ARM 0 = bus %08X\n",
-	       aarch64 ? "aarch64" : "aarch32", id, ARM_CONTROL0, PM_PROC, ARM_MEMORY_BASE);
+	printf("ok arm %s, ARM_ID %08X, C0 %08X, C1 %08X, ERRHALT %08X, PM_PROC %08X, entry ARM 0 = bus %08X\n",
+	       aarch64 ? "aarch64" : "aarch32", id, ARM_CONTROL0, ARM_CONTROL1, ARM_ERRHALT, PM_PROC,
+	       ARM_MEMORY_BASE);
 	udelay(2000); /* let the line leave before the ARM prints */
 	ARM_CONTROL1 &= ~ARM_C1_REQSTOP;
 	udelay(300);
