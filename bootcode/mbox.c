@@ -257,6 +257,7 @@ static struct {
  */
 #if HDMI
 static bool g_fb_dirty, g_fb_shown;
+static bool g_vsync_warned; /* the vsync timeout line once (#152) */
 #define FB_CHANGED() (g_fb_dirty = true)
 
 static void fb_show(void) {
@@ -518,6 +519,26 @@ static bool handle(volatile struct tag *t) {
 		r[1] = g_fb.yoff;
 		reply(t, r, 8);
 		return true;
+	case 0x0004800e: {
+		/*
+		 * Wait for vsync (#152), as Raspberry Pi's Linux fbdev driver
+		 * uses it for FBIO_WAITFORVSYNC and rpi-fbd after a page flip:
+		 * answer once the next frame has started, so a flip by set
+		 * virtual offset is on the screen. At most 40 ms (two frames
+		 * at 60 Hz); with no display running, at once. Answered with
+		 * one word, 0, in every case: the ARM only needs to know that
+		 * it may draw into the other buffer now.
+		 */
+#if HDMI
+		if (g_fb_shown && !hdmi_wait_frame(40000u) && !g_vsync_warned) {
+			g_vsync_warned = true;
+			printf("mbox: vsync: no frame within 40 ms, answered anyway\n");
+		}
+#endif
+		r[0] = 0;
+		reply(t, r, 4);
+		return true;
+	}
 	case 0x0004000a: /* overscan: none */
 	case 0x0004400a:
 	case 0x0004800a: {
