@@ -15,9 +15,10 @@
  *     ring, records written (wraps the ring; never reset while running),
  *     period in us, marker (the ARM writes it), dropped samples
  *   record, 8 words: system timer (us), HVS DISPSTAT, HVS DISPSTAT1
- *     (channel 1, with its frame count), pixel valve 2 STAT, HDMI frame
- *     count, thermal sensor status (raw), ARM clock word (bits 31:30 the
- *     ARM channel divider, 29:20 PLLB ndiv, 19:0 frac),
+ *     (channel 1, with its frame count), pixel valve 2 STAT and HDMI
+ *     frame count (both 0 while the HDMI core is off), thermal sensor
+ *     status (raw), ARM clock word (bits 31:30 the ARM channel divider,
+ *     29:20 PLLB ndiv, 19:0 frac),
  *     marker as it was at this sample
  *
  * The devicetree's /chosen redox-rpi,diag-ring = <ARM address, bytes>
@@ -158,8 +159,9 @@ void diag_start(uint32_t word) {
 /*
  * The HDMI core answers only while its power domain is on and its HSM
  * clock runs (hdmi.c, or the ARM's own driver); a read otherwise is a bus
- * fault (Test 923: the monitor with no `hdmi` first). The HVS and the
- * pixel valve are in the always-on part and need no check.
+ * fault (Test 923: the monitor with no `hdmi` first). Pixel valve 2 feeds
+ * the HDMI encoder and faults the same way (Test 926), so it is read under
+ * the same check; the HVS is in the always-on part.
  */
 static bool hdmi_core_live(void) {
 	uint32_t pm = PM_HDMI;
@@ -186,8 +188,9 @@ void diag_poll(void) {
 	r[0] = now;
 	r[1] = D_HVS_DISPSTAT;
 	r[2] = D_HVS_DISPSTAT1;
-	r[3] = D_PV2_STAT;
-	r[4] = hdmi_core_live() ? D_HD_FRAME_COUNT : 0; /* 0: HDMI off */
+	bool hd = hdmi_core_live();
+	r[3] = hd ? D_PV2_STAT : 0;       /* 0: HDMI off */
+	r[4] = hd ? D_HD_FRAME_COUNT : 0;
 	r[5] = D_TS_STAT;
 	/* ARM channel divider (1 or 2, arm.c) in bits 31:30, PLLB ndiv, frac */
 	r[6] = (A2W_PLLB_ARM & 3u) << 30 | (A2W_PLLB_CTRL & 0x3ffu) << 20 | (A2W_PLLB_FRAC & 0xfffffu);
