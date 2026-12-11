@@ -244,6 +244,18 @@ void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board
 			uint32_t x;
 			if (number(v, vn, &x))
 				c->temp_limit = x;
+		} else if (eq && word_is(k, kn, "gpu_mem")) {
+			uint32_t x;
+			if (number(v, vn, &x))
+				c->gpu_mem = x;
+		} else if (eq && word_is(k, kn, "gpu_mem_512")) {
+			uint32_t x;
+			if (number(v, vn, &x))
+				c->gpu_mem_512 = x;
+		} else if (eq && word_is(k, kn, "gpu_mem_1024")) {
+			uint32_t x;
+			if (number(v, vn, &x))
+				c->gpu_mem_1024 = x;
 		} else if (eq && word_is(k, kn, "uart_2ndstage")) {
 			uint32_t x;
 			if (number(v, vn, &x))

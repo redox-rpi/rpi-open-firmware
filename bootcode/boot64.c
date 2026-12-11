@@ -361,6 +361,15 @@ static void read_config(struct boot_cfg *c) {
 		printf("boot64: %u config.txt sections with filters we do not know, skipped\n", c->unknown_filters);
 	if (c->temp_limit)
 		thermal_set_limit(c->temp_limit);
+	/* gpu_mem= as start.elf: the size key wins over the plain one (#135) */
+	uint32_t gpu = g_ram_bytes > 0x20000000u && c->gpu_mem_1024 ? c->gpu_mem_1024
+		     : g_ram_bytes == 0x20000000u && c->gpu_mem_512 ? c->gpu_mem_512
+								     : c->gpu_mem;
+	if (gpu) {
+		uint32_t vc = sdram_set_gpu_mem(gpu);
+		printf("boot64: gpu_mem=%u, VideoCore %u MB, ARM %u MB, framebuffer up to %u KB\n", gpu, vc,
+		       g_arm_mem >> 20, vc_fb_max() >> 10);
+	}
 #if HDMI
 	/* the boot screen's title from the card (boot_title= in config.txt) */
 	if (bs_config_title((const char *)B64_INITRD, (uint32_t)n))

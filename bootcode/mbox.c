@@ -231,22 +231,20 @@ static uint32_t g_power[POWER_DEVICES];
  * sets up no video without tag 0x40003 (Pi test 391: "Could not query
  * display resolution"), so the Redox bootloader gets no GOP output: no
  * menu, no env editor, no FRAMEBUFFER_* for vesad. It sits in the
- * VideoCore's part of the memory, above MBOX_ARM_MEM_SIZE.
+ * VideoCore's part of the memory, above MBOX_ARM_MEM_SIZE, and takes at
+ * most vc_fb_max() bytes (hw.h; gpu_mem= in config.txt, #135). A size
+ * that does not fit is refused as start.elf does: the set tags keep the
+ * old value, and allocate answers base 0, size 0.
  */
-#define FB_BASE (MBOX_ARM_MEM_SIZE + 0x400000u)
+#define FB_BASE VC_FB
 /*
- * Room for the framebuffer (#134): from FB_BASE to the end of the SDRAM,
- * but not into 0x3f000000 and up, which a 1 GB board's ARM sees as its
- * peripherals. With the 32 MB VideoCore part: 12 MB on the 3B+ (1 GB),
- * 28 MB on the Zero 2 W (512 MB). Two 1920x1080 buffers at 32 bit
- * (rpi-fbd's double buffering, 1920x2160) need 16200 KB, so they fit on
- * the Zero 2 W; on the 3B+ only with a larger VideoCore part (#135).
+ * Room for the framebuffer (#134, #135): vc_fb_max() (sdram.c), from
+ * FB_BASE up to what the ARM can address and below the scratch MB. With
+ * the default 32 MB VideoCore part two 1920x1080 buffers at 32 bit
+ * (rpi-fbd's double buffering, 1920x2160, 16200 KB) fit on the Zero 2 W;
+ * on the 3B+ they need gpu_mem= of about 48.
  */
-#define FB_ARM_TOP 0x3f000000u
-static uint32_t fb_room(void) {
-	uint32_t top = g_ram_bytes < FB_ARM_TOP ? g_ram_bytes : FB_ARM_TOP;
-	return top > FB_BASE ? top - FB_BASE : 0;
-}
+static uint32_t fb_room(void) { return vc_fb_max(); }
 
 /* with HDMI (#442) the physical size is the screen's: 1920x1080 */
 #if HDMI
@@ -470,8 +468,9 @@ static bool handle(volatile struct tag *t) {
 	/* framebuffer (see g_fb) */
 	case 0x00040001: /* allocate: alignment -> bus base, size */
 		if (!fb_fits(g_fb.vw, g_fb.vh, g_fb.depth)) {
-			/* cannot happen through the set tags; base 0, size 0 as start.elf */
+			/* too small a gpu_mem= for this size (#135): base 0, size 0 as start.elf */
 			fb_refused("allocate", g_fb.vw, g_fb.vh, g_fb.depth);
+			r[0] = r[1] = 0;
 			reply(t, r, 8);
 			return true;
 		}
