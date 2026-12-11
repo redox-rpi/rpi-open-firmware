@@ -36,6 +36,10 @@ NETBOOT ?= 0
 # TFTP_SERVER=IP (with NETBOOT=1): always that server, not the one DHCP
 # names (a home router names itself as the next server)
 TFTP_SERVER ?=
+# VC_MEM_MB=n (test builds): the VideoCore's part of the SDRAM in MB, a
+# multiple of 16, instead of 32; the ARM gets that much less. 48 gives the
+# 3B+ room for two 1080p framebuffers (#134)
+VC_MEM_MB ?=
 # TFTP_DIR=dir (with NETBOOT=1): the files from that directory on the
 # server, not from the one named after the board serial (tests)
 TFTP_DIR ?=
@@ -68,7 +72,7 @@ LDFLAGS := -nostdlib -nostartfiles -Wl,--build-id=none -T linker.ld
 
 SRCS := start.S main.c clock.c timer.c uart.c printf.c sdram.c libc.c
 ifeq ($(MONITOR),1)
-SRCS += monitor.c arm.c sd.c fat.c dt.c config.c mbox.c diag.c thermal.c rng.c power.c i2c.c usb.c lan78xx.c net.c boot64.c
+SRCS += monitor.c arm.c sd.c fat.c dt.c config.c mbox.c diag.c thermal.c rng.c power.c i2c.c usb.c lan78xx.c rtl8152.c net.c boot64.c
 ifneq ($(CHAIN_IMAGE),)
 SRCS += chain-image.S
 CFLAGS += -DCHAIN_IMAGE=1
@@ -81,9 +85,12 @@ endif
 SRCS += arm.c sd.c fat.c dt.c config.c mbox.c diag.c thermal.c rng.c power.c i2c.c boot64.c
 CFLAGS += -DBOOT=1
 ifeq ($(NETBOOT),1)
-SRCS += usb.c lan78xx.c net.c
+SRCS += usb.c lan78xx.c rtl8152.c net.c
 ifneq ($(TFTP_SERVER),)
 CFLAGS += -DTFTP_SERVER='"$(TFTP_SERVER)"'
+endif
+ifneq ($(VC_MEM_MB),)
+CFLAGS += -DVC_MEM_MB=$(VC_MEM_MB)u
 endif
 ifneq ($(TFTP_DIR),)
 CFLAGS += -DTFTP_DIR='"$(TFTP_DIR)"'

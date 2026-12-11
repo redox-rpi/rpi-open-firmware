@@ -56,7 +56,10 @@ extern enum ram_size g_ram_size;
  * last VC_MEM bytes of the SDRAM (boot screen panel, the ARM's
  * framebuffer). sdram_init() sets both from the size it detects; until
  * then (and in the resim tests) they are the 1 GB values. */
-#define VC_MEM 0x2000000u /* 32 MB */
+#ifndef VC_MEM_MB
+#define VC_MEM_MB 32u /* Makefile VC_MEM_MB= for test builds; config.txt gpu_mem= is #135 */
+#endif
+#define VC_MEM (VC_MEM_MB * 0x100000u)
 extern uint32_t g_ram_bytes, g_arm_mem;
 void sdram_init(void);
 void sdram_size_kept(void); /* SDRAM already up: the size from SD_SB */
@@ -123,6 +126,8 @@ struct boot_cfg {
 	char kernel[32], initramfs[32], armstub[32], device_tree[40], cmdline[32];
 	char overlay[CFG_OVERLAYS][32];
 	uint32_t n_overlays, unknown_filters;
+	uint32_t diag_period; /* diag_period=US: start the sampler at boot (#66) */
+	bool diag_axi;        /* diag_axi=1: with AXI bus counters */
 	uint32_t temp_limit; /* temp_limit= in C, 0 = not set (#108) */
 	bool uart_2ndstage;  /* uart_2ndstage=1: the firmware's boot log on serial (#86) */
 };
@@ -147,6 +152,7 @@ uint32_t board_serial(void);   /* OTP row 28; the MAC address is b8:27:eb + its 
 #define BOARD_TYPE_3BP 0x0du /* board type, bits 4..11 of the revision */
 void mbox_poll(void);
 /* diag.c: display/graphics sampler into a ring buffer for the ARM (#66) */
+#define DIAG_AXI 0x80000000u /* with diag_start's period: AXI bus counters too */
 void diag_start(uint32_t period_us); /* 0 stops */
 void diag_poll(void);
 void diag_dump(uint32_t count);
@@ -196,6 +202,7 @@ extern bool g_hdmi_log;
 bool hdmi_on(uint32_t rgb);
 void hdmi_fb(const struct fb_view *v); /* show it (v == NULL: background only) */
 void hdmi_status(void);
+bool hdmi_wait_frame(uint32_t timeout_us); /* next frame started (#152) */
 
 /* bootscreen.c (HDMI=1 builds): title, progress bar and boot steps on HDMI
  * until the ARM shows its own framebuffer (#430). The panel lies at the
