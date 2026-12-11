@@ -129,14 +129,19 @@ static void arm_clock(void) {
 	CM_PLLB = CM_PASSWORD | CM_PLLB_DIGRST_SET | CM_PLLB_ANARST_SET | CM_PLLB_HOLDARM_SET | CM_PLLB_LOADARM_SET;
 	CM_PLLB = CM_PASSWORD | CM_PLLB_DIGRST_SET | CM_PLLB_ANARST_SET | CM_PLLB_HOLDARM_SET;
 	CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET;
-	/* the channel stays held until PLLB has locked (#127) */
+	/*
+	 * The channel stays held until PLLB has locked (#127), up to 10 ms and
+	 * one more 10 ms; then it is released anyway, with an error line.
+	 */
 	uint32_t us = pllb_lock_wait(true);
+	if (!us)
+		us = pllb_lock_wait(false);
 	CM_PLLB = CM_PASSWORD;
 	CM_ARMCTL = CM_PASSWORD | 4 | CM_ARMCTL_ENAB_SET; /* source 4 = PLLB ARM */
 	if (us)
 		printf("arm: PLLB locked in %u us\n", us);
 	else
-		printf("err arm: PLLB not locked after 10 ms (CM_LOCK %08X)\n", CM_LOCK);
+		printf("err arm: PLLB not locked after 20 ms (CM_LOCK %08X), ARM channel released anyway\n", CM_LOCK);
 }
 
 /*
@@ -279,6 +284,7 @@ uint32_t arm_set_mhz(uint32_t mhz) {
 	bool changed = pllb_set(ndiv, frac, pre, div);
 	uint32_t lock_us = pllb_lock_wait(changed);
 	bool locked = lock_us != 0;
+	uint32_t old_us = 1; /* the old rate's relock after a failed change */
 	uint32_t lock_after = CM_LOCK;
 	if (locked) {
 		g_arm_ndiv = ndiv;
@@ -291,18 +297,30 @@ uint32_t arm_set_mhz(uint32_t mhz) {
 		A2W_PLLB_ARM = A2W_PASSWORD | g_arm_div;
 		CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET | CM_PLLB_LOADARM_SET;
 		CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET;
-		pllb_lock_wait(true);
+		/*
+		 * The old rate must lock again before the hold goes (#127). If it
+		 * does not either, a second 10 ms; after that the channel is
+		 * released anyway (the cores cannot stay stopped), with an error
+		 * line that says so.
+		 */
+		old_us = pllb_lock_wait(true);
+		if (!old_us)
+			old_us = pllb_lock_wait(false);
 	}
 	CM_PLLB = CM_PASSWORD;
 	g_lock_us = lock_us;
 	g_lock_changed = changed;
 	if (g_arm_quiet && locked)
 		return arm_khz();
-	printf("arm: clock %u MHz %s (ndiv %u frac %05X%s div %u, %s %u us), CM_LOCK %08X -> %08X, "
+	printf("%sarm: clock %u MHz %s (ndiv %u frac %05X%s div %u, %s %u us), CM_LOCK %08X -> %08X, "
 	       "CTRL %08X FRAC %08X ARM %08X, now %u kHz\n",
-	       mhz, locked ? "set" : "NOT LOCKED, old clock back", ndiv, frac, pre ? " x2" : "", div,
+	       locked ? "" : "err ", mhz, locked ? "set" : "NOT LOCKED, old clock back", ndiv, frac,
+	       pre ? " x2" : "", div,
 	       changed ? "PLLB relocked in" : "divider only, held", lock_us, lock_before, lock_after,
 	       A2W_PLLB_CTRL, A2W_PLLB_FRAC, A2W_PLLB_ARM, arm_khz());
+	if (!locked && !old_us)
+		printf("err arm: PLLB not locked at the old clock either after 20 ms (CM_LOCK %08X), "
+		       "ARM channel released anyway\n", CM_LOCK);
 	return arm_khz();
 }
 
