@@ -55,17 +55,33 @@ void exception_fatal(uint32_t num, const uint32_t *sp) __attribute__((noreturn))
 void exception_fatal(uint32_t num, const uint32_t *sp) {
 	const char *name = num < sizeof(exc_name) / sizeof(exc_name[0]) ? exc_name[num]
 	                   : num >= 32 ? "interrupt" : "unknown";
+	/*
+	 * A fault inside this handler (a register read below) must not start
+	 * it again and again (Test 923: about 2000 lines in 30 s that hid the
+	 * first one): one short line, then stop.
+	 */
+	static bool in_handler;
+	if (in_handler) {
+		printf("\nEXCEPTION %u (%s) in the exception handler: pc 0x%08X, stopped\n", num, name, sp[1]);
+		for (;;) {
+		}
+	}
+	in_handler = true;
 	/* the CPU pushed sr and pc; the stub's bl changed nothing below sp */
 	con_loud();
 	printf("\nEXCEPTION %u (%s): sr 0x%08X pc 0x%08X sp %p\n", num, name, sp[0], sp[1], sp);
 	/* which interrupt it was (Test 706): the controllers' status and masks */
 	printf("IC0 C %08X S %08X SRC %08X %08X  IC1 C %08X S %08X SRC %08X %08X\n", IC0_C, IC0_S,
 	       IC0_SRC0, IC0_SRC1, IC1_C, IC1_S, IC1_SRC0, IC1_SRC1);
-	/* what the USB host channel was doing (network boot, Tests 706-709) */
-	printf("USB HCCHAR %08X HCINT %08X HCTSIZ %08X HCDMA %08X GINTSTS %08X HPRT0 %08X\n",
-	       *(volatile uint32_t *)0x7e980500u, *(volatile uint32_t *)0x7e980508u,
-	       *(volatile uint32_t *)0x7e980510u, *(volatile uint32_t *)0x7e980514u,
-	       *(volatile uint32_t *)0x7e980014u, *(volatile uint32_t *)0x7e980440u);
+	/* what the USB host channel was doing (network boot, Tests 706-709);
+	 * the core's registers only while its power domain is on (mbox.c) */
+	if (!(PM_USB & PM_USB_CTRLEN_SET))
+		printf("USB off\n");
+	else
+		printf("USB HCCHAR %08X HCINT %08X HCTSIZ %08X HCDMA %08X GINTSTS %08X HPRT0 %08X\n",
+		       *(volatile uint32_t *)0x7e980500u, *(volatile uint32_t *)0x7e980508u,
+		       *(volatile uint32_t *)0x7e980510u, *(volatile uint32_t *)0x7e980514u,
+		       *(volatile uint32_t *)0x7e980014u, *(volatile uint32_t *)0x7e980440u);
 	printf("stack %08X %08X %08X %08X\n", sp[2], sp[3], sp[4], sp[5]);
 	printf("IC0 MASK %08X %08X %08X %08X %08X %08X %08X %08X\n", IC0_MASK0, IC0_MASK1, IC0_MASK2,
 	       IC0_MASK3, IC0_MASK4, IC0_MASK5, IC0_MASK6, IC0_MASK7);

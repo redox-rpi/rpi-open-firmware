@@ -136,6 +136,17 @@ int main(void) {
 		property(REQ);
 		printf("PAN %u -> %u,%u\n", y, b[5], b[6]);
 	}
+	/* wait for vsync (#152): answered with one word; no display here, so at once */
+	static const uint32_t vs[] = {
+		0, 0,
+		0x0004800e, 4, 4, 0x55, /* [2] wait for vsync, value overwritten */
+		0,
+	};
+	for (unsigned i = 0; i < sizeof vs / sizeof vs[0]; i++)
+		b[i] = vs[i];
+	b[0] = sizeof vs;
+	property(REQ);
+	printf("VSYNC code %08X len %08X value %08X\n", b[1], b[4], b[5]);
 
 	printf("mbox-sim: end\n");
 	return 0;
