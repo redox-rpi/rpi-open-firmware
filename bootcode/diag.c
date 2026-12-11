@@ -155,6 +155,18 @@ void diag_start(uint32_t word) {
 	g_diag_on = true;
 }
 
+/*
+ * The HDMI core answers only while its power domain is on and its HSM
+ * clock runs (hdmi.c, or the ARM's own driver); a read otherwise is a bus
+ * fault (Test 923: the monitor with no `hdmi` first). The HVS and the
+ * pixel valve are in the always-on part and need no check.
+ */
+static bool hdmi_core_live(void) {
+	uint32_t pm = PM_HDMI;
+	return (pm & PM_HDMI_CTRLEN_SET) && !(pm & (PM_HDMI_LDOPD_SET | PM_HDMI_RSTDR_SET)) &&
+	       (CM_HSMCTL & (1u << 7)); /* BUSY: the clock runs */
+}
+
 /* called from the mailbox loop: one record when the period is due */
 void diag_poll(void) {
 	if (!g_diag_on)
@@ -175,7 +187,7 @@ void diag_poll(void) {
 	r[1] = D_HVS_DISPSTAT;
 	r[2] = D_HVS_DISPSTAT1;
 	r[3] = D_PV2_STAT;
-	r[4] = D_HD_FRAME_COUNT;
+	r[4] = hdmi_core_live() ? D_HD_FRAME_COUNT : 0; /* 0: HDMI off */
 	r[5] = D_TS_STAT;
 	/* ARM channel divider (1 or 2, arm.c) in bits 31:30, PLLB ndiv, frac */
 	r[6] = (A2W_PLLB_ARM & 3u) << 30 | (A2W_PLLB_CTRL & 0x3ffu) << 20 | (A2W_PLLB_FRAC & 0xfffffu);
