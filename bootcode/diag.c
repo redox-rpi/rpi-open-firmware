@@ -16,7 +16,8 @@
  *   record, 8 words: system timer (us), HVS DISPSTAT, HVS DISPSTAT1
  *     (channel 1, with its frame count), pixel valve 2 STAT, HDMI frame
  *     count, thermal sensor status (raw), ARM clock word (bits 31:30 the
- *     ARM channel divider, 29:20 PLLB ndiv, 19:0 frac),
+ *     ARM channel divider, 29:0 the PLLB feedback NDIV.FRAC with the x2
+ *     prescaler applied: armclk.h, #150),
  *     marker as it was at this sample
  *
  * No V3D counters yet: our firmware does not power V3D (M5). The AXI bus
@@ -105,8 +106,8 @@ void diag_poll(void) {
 	r[3] = D_PV2_STAT;
 	r[4] = D_HD_FRAME_COUNT;
 	r[5] = D_TS_STAT;
-	/* ARM channel divider (1 or 2, arm.c) in bits 31:30, PLLB ndiv, frac */
-	r[6] = (A2W_PLLB_ARM & 3u) << 30 | (A2W_PLLB_CTRL & 0x3ffu) << 20 | (A2W_PLLB_FRAC & 0xfffffu);
+	/* ARM channel divider in bits 31:30, the PLLB feedback with the prescaler below (#150) */
+	r[6] = arm_clock_word_now();
 	r[7] = marker;
 	h[H_WRITTEN] = n + 1;
 }

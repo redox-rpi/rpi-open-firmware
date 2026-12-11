@@ -78,6 +78,7 @@ extern uint32_t arm_max_mhz;
 uint32_t arm_set_mhz(uint32_t mhz);
 extern uint32_t arm_start_mhz; /* the ARM starts at this clock, 0 = 469 MHz (#44) */
 uint32_t arm_khz(void);
+uint32_t arm_clock_word_now(void); /* diag.c's record word, armclk.h (#150) */
 void arm_switch_test(uint32_t lo, uint32_t hi, uint32_t n);
 
 /* sd.c, fat.c (monitor builds): read the SD card and its FAT partition */

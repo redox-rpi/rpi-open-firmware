@@ -18,6 +18,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "hw.h"
+#include "armclk.h"
 
 #define ARM_MEMORY_BASE 0xc0000000u /* bus address of ARM 0 */
 #define ARM_PERIPH_ARM 0x3f000000u  /* peripherals as the ARM sees them */
@@ -175,10 +176,13 @@ uint32_t arm_start_mhz;
 static uint32_t g_arm_ndiv = 48, g_arm_frac = 0xeaaa8, g_arm_div = 2;
 static bool g_arm_pre;
 
-#define ARM_DIV 2u
 #define PLLB_ANA1 0x140000u    /* arm_clock()'s value */
 #define PLLB_ANA1_PRE 0x4000u  /* x2 feedback prescaler */
-#define PLLB_MAX_FB_KHZ 1750000u
+
+/* the clock word of the display sampler's records (diag.c, #150) */
+uint32_t arm_clock_word_now(void) {
+	return arm_clock_word(g_arm_div, g_arm_ndiv, g_arm_frac, g_arm_pre);
+}
 
 uint32_t arm_khz(void) {
 	uint32_t fb = 19200u * g_arm_ndiv + (((g_arm_frac >> 4) * 19200u) >> 16);
@@ -262,12 +266,9 @@ uint32_t arm_set_mhz(uint32_t mhz) {
 		mhz = ARM_MIN_MHZ;
 	if (mhz > arm_max_mhz)
 		mhz = arm_max_mhz;
-	uint32_t div = ARM_DIV;
-	uint32_t vco_khz = mhz * 1000u * div;
-	bool pre = vco_khz > PLLB_MAX_FB_KHZ;
-	uint32_t fb_khz = pre ? vco_khz / 2u : vco_khz;
-	uint32_t ndiv = fb_khz / 19200u, rem = fb_khz % 19200u;
-	uint32_t frac = rem * 4096u / 75u; /* rem * 2^20 / 19200 */
+	struct arm_pll pll = arm_pll_for(mhz);
+	uint32_t div = pll.div, ndiv = pll.ndiv, frac = pll.frac;
+	bool pre = pll.pre;
 	uint32_t lock_before = CM_LOCK;
 
 	if (g_pllb_up && ndiv == g_arm_ndiv && frac == g_arm_frac && pre == g_arm_pre &&
