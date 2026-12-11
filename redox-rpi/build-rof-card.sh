@@ -17,6 +17,15 @@
 #   rof-test-autologin  root logged in on the HDMI console, a test card
 #                       only; used where the redox-rpi clone has it
 #
+# With --speed the card is the fast-boot card (#44): no autologin,
+# experiment rpi-fb for the display driver choice, experiment boot-time
+# (init clears /tmp itself and starts services in parallel; needs
+# redox-rpi#1074 in the clone), and after step 3 the
+# root on partition 2 is made minimal as redox-rpi's console-image.sh
+# --minimal does (config/console-prune.txt and console-prune-minimal.txt,
+# every ELF file stripped), without the services in speed-units.txt; the
+# initramfs is the stripped initfs from console-image.sh --minimal.
+#
 # The initramfs is the initfs alone, which since redox-rpi#642 holds only
 # what mounting the root needs (about 10 MiB). The root file system is
 # partition 2 of the card, found by the REDOXFS_UUID in cmdline.txt.
@@ -46,6 +55,7 @@
 #   redox-rpi/build-rof-card.sh --redox <redox-rpi clone> [--zero2w]
 #                               [--version <v>] [--family <name>]
 #                               [--out <dir>] [--publish]
+#                               [--speed [--display <driver>] [--silent]]
 #
 #   --redox    the redox-rpi clone to build Redox in, at the commit you want
 #   --zero2w   Redox from build-image.sh --zero2w (the Zero 2 W image)
@@ -56,6 +66,11 @@
 #   --out      where the card and its files go (default build/rof-card in
 #              this repository)
 #   --publish  publish the card on the image server
+#   --speed    the fast-boot card (see above)
+#   --display  with --speed: rpi-fb (default), vc4d, or none (vc4d chosen
+#              and its service removed: the firmware's framebuffer only)
+#   --silent   with --speed: SILENT=1, nothing on the serial line until the
+#              login prompt (needs redox-rpi#1065 in the clone)
 #
 # Environment: CROSS_COMPILE as for bootcode/Makefile.
 # Needs: the redox-rpi build host (docs/build-host.md in redox-rpi), mtools,
@@ -70,6 +85,9 @@ redox=""
 version=""
 out="$HERE/build/rof-card"
 publish=no
+speed=no
+display=""
+silent=no
 
 die() { echo "build-rof-card: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
@@ -80,6 +98,9 @@ while [ $# -gt 0 ]; do
 	--family) family="$2"; shift 2 ;;
 	--out) out="$2"; shift 2 ;;
 	--publish) publish=yes; shift ;;
+	--speed) speed=yes; shift ;;
+	--display) display="$2"; shift 2 ;;
+	--silent) silent=yes; shift ;;
 	-h | --help) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
 	*) die "unknown argument $1" ;;
 	esac
@@ -91,13 +112,30 @@ redox="$(cd "$redox" && pwd)"
 grep -q -- '--card-root' "$redox/scripts/make-sdcard.sh" || die "$redox has no make-sdcard.sh --card-root (too old?)"
 grep -q -- '--no-test-experiments' "$redox/scripts/build-image.sh" || die "$redox has no build-image.sh --no-test-experiments (too old?)"
 [ -d "$redox/patches/experiments/quiet-boot" ] || die "$redox has no experiment quiet-boot (too old?)"
+[ "$speed" = yes ] || { [ -z "$display" ] && [ "$silent" = no ]; } || die "--display and --silent need --speed"
 EXPERIMENTS=(quiet-boot)
-for e in boot-no-errors rof-test-autologin; do
+OPTIONAL=(boot-no-errors rof-test-autologin)
+if [ "$speed" = yes ]; then
+	display="${display:-rpi-fb}"
+	case "$display" in rpi-fb | vc4d | none) ;; *) die "--display $display: rpi-fb, vc4d or none" ;; esac
+	[ -d "$redox/patches/experiments/rpi-fb" ] || die "$redox has no experiment rpi-fb"
+	[ -x "$redox/scripts/console-image.sh" ] && grep -q -- '--minimal' "$redox/scripts/console-image.sh" ||
+		die "$redox has no console-image.sh --minimal"
+	[ -f "$HERE/redox-rpi/speed-units.txt" ] || die "redox-rpi/speed-units.txt missing"
+	[ "$silent" = no ] || grep -q 'SILENT' "$redox"/patches/experiments/quiet-boot/kernel/*.patch ||
+		die "$redox has no SILENT in experiment quiet-boot (redox-rpi#1065)"
+	[ -d "$redox/patches/experiments/boot-time" ] || die "$redox has no experiment boot-time"
+	EXPERIMENTS+=(rpi-fb boot-time)
+	OPTIONAL=(boot-no-errors)
+fi
+for e in "${OPTIONAL[@]}"; do
 	[ -d "$redox/patches/experiments/$e" ] && EXPERIMENTS+=("$e")
 done
 REDOX_FLAGS=("--$flavor" --no-test-experiments)
 for e in "${EXPERIMENTS[@]}"; do REDOX_FLAGS+=(--experiment "$e"); done
-for need in mcopy mdel mtype sfdisk fdtoverlay fdtget fdtput sha256sum; do
+needs=(mcopy mdel mtype sfdisk fdtoverlay fdtget fdtput sha256sum)
+[ "$speed" = no ] || needs+=(partx fusermount)
+for need in "${needs[@]}"; do
 	command -v "$need" >/dev/null || die "$need missing"
 done
 
@@ -160,6 +198,51 @@ p1=$(sfdisk -d "$img" | sed -n 's/.*1 : start= *\([0-9]*\),.*/\1/p')
 fat="$img@@$((p1 * 512))"
 root_words=$(mtype -i "$fat" ::/cmdline.txt | tr -d '\r\n')
 [[ "$root_words" = REDOXFS_UUID=* ]] || die "cmdline.txt of the card has no REDOXFS_UUID: $root_words"
+speed_info=""
+if [ "$speed" = yes ]; then
+	# The minimal root and the stripped initfs (--speed)
+	echo "== speed: console-image.sh --minimal, minimal root on partition 2"
+	"$redox/scripts/console-image.sh" --minimal --image "$redox/upstream/redox/build/aarch64/$flavor/harddrive.img" \
+		--out "$work/console" --size 48 >"$work/console.log" 2>&1 ||
+		{ tail -20 "$work/console.log" >&2; die "console-image.sh --minimal failed (log $work/console.log)"; }
+	initfs_len=$(sed -n 's/^initfs \([0-9]*\)$/\1/p' "$work/console/manifest.txt")
+	[ -n "$initfs_len" ] || die "no initfs size in $work/console/manifest.txt"
+	head -c "$initfs_len" "$work/console/initramfs" >"$work/initfs"
+	head -c 8 "$work/initfs" | grep -q RedoxFtw || die "the stripped initfs does not start with RedoxFtw"
+	read -r s2 n2 < <(partx -g -o START,SECTORS -n 2 "$img")
+	dd if="$img" of="$work/root.fs" bs=512 skip="$s2" count="$n2" status=none
+	mnt="$work/mnt"
+	mkdir "$mnt"
+	"$redox/upstream/redox/build/fstools/bin/redoxfs" "$work/root.fs" "$mnt" >"$work/redoxfs.log" 2>&1 &
+	for _ in $(seq 1 50); do mountpoint -q "$mnt" && break; sleep 0.1; done
+	mountpoint -q "$mnt" || { cat "$work/redoxfs.log" >&2; die "cannot mount the root of $img"; }
+	units=$(sed 's/#.*//' "$HERE/redox-rpi/speed-units.txt" | xargs)
+	[ "$display" != none ] || units="$units 15_vc4d.service"
+	strip="$redox/upstream/redox/prefix/aarch64-unknown-redox/clang-install/bin/llvm-strip"
+	before=$(du -sk "$mnt" | cut -f1)
+	(
+		cd "$mnt"
+		shopt -s nullglob
+		while read -r pattern; do
+			pattern="${pattern%%#*}"
+			pattern="${pattern%"${pattern##*[![:space:]]}"}"
+			[ -n "$pattern" ] || continue
+			# shellcheck disable=SC2086
+			rm -rf -- $pattern
+		done < <(cat "$redox/config/console-prune.txt" "$redox/config/console-prune-minimal.txt")
+		for u in $units; do rm -f "usr/lib/init.d/$u"; done
+		find . -type f -size +4k -exec sh -c 'head -c 4 "$1" | grep -q "ELF"' sh {} \; \
+			-exec "$strip" --strip-unneeded {} \;
+	) || { fusermount -u "$mnt"; die "pruning the root failed"; }
+	after=$(du -sk "$mnt" | cut -f1)
+	left=$(ls "$mnt/usr/lib/init.d" | xargs)
+	fusermount -u "$mnt"
+	wait
+	dd if="$work/root.fs" of="$img" bs=512 seek="$s2" conv=notrunc status=none
+	mcopy -o -i "$fat" "$work/initfs" ::/initramfs
+	echo "root $before KiB -> $after KiB, initfs $((initfs_len >> 10)) KiB; services: $left"
+	speed_info="speed display=$display silent=$silent root=${before}KiB->${after}KiB removed: $units"
+fi
 mtype -i "$fat" ::/kernel8.img >"$work/fat/kernel8.img"
 mtype -i "$fat" ::/initramfs >"$work/fat/initramfs"
 for f in start.elf start_cd.elf start_x.elf start_db.elf fixup.dat fixup_cd.dat fixup_x.dat fixup_db.dat \
@@ -201,7 +284,10 @@ gpu_mem=16
 # Boot screen title of the open firmware.
 boot_title=Redox, open firmware $version
 EOF
-printf 'quiet RPI_FB=1280x720 %s\n' "$root_words" >"$work/fat/cmdline.txt"
+extra=""
+[ "$silent" = no ] || extra="SILENT=1 "
+[ "$speed" = no ] || extra="${extra}DISPLAY_DRIVER=$([ "$display" = none ] && echo vc4d || echo "$display") "
+printf 'quiet %sRPI_FB=1280x720 %s\n' "$extra" "$root_words" >"$work/fat/cmdline.txt"
 
 {
 	echo "# $name"
@@ -213,6 +299,7 @@ printf 'quiet RPI_FB=1280x720 %s\n' "$root_words" >"$work/fat/cmdline.txt"
 	echo "redox_flags build-image.sh ${REDOX_FLAGS[*]}; make-sdcard.sh --direct --card-root"
 	echo "broadcom_files $(basename "$fwc") (devicetrees and overlays only)"
 	echo "root partition 2, $root_words"
+	[ -z "$speed_info" ] || echo "$speed_info"
 	(cd "$work/fat" && sha256sum bootcode.bin config.txt cmdline.txt kernel8.img initramfs \
 		redox-3bp.dtb redox-zero2w.dtb | sed 's/^/sha256 /')
 } >"$work/fat/rof-card.txt"

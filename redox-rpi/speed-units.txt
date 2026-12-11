@@ -1,0 +1,10 @@
+# Services removed from the root of the --speed card (build-rof-card.sh),
+# one init.d unit per line. They are not needed to reach the login on the
+# fast-boot card, and each costs boot time (#44).
+01_logsink.service        # syslog sender; release cards name no log server
+15_rpi-governor.service   # CPU clock governor; the firmware's clock stays
+16_ddcd.service           # monitor EDID over DDC
+40_bcm2835-gpiod.service  # GPIO driver
+41_bcm2835-i2cd.service   # I2C driver
+41_bcm2835-spid.service   # SPI driver
+00_sudo.service           # sudo daemon; root logs in on the console
