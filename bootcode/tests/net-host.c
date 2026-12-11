@@ -29,6 +29,7 @@ static struct usb_dev dummy;
 bool usb_probe_root(void) { return true; }
 const struct usb_dev *usb_find(uint16_t v, uint16_t p) { (void)v; (void)p; return &dummy; }
 void usb_host_stop(void) {}
+void usb_want(uint16_t v, uint16_t p) { (void)v; (void)p; }
 bool lan78xx_start(const struct usb_dev *d, uint32_t l, uint32_t f) { (void)d; (void)l; (void)f; return true; }
 static const uint8_t mac[6] = {0xb8, 0x27, 0xeb, 1, 2, 3};
 const uint8_t *lan78xx_mac(void) { return mac; }

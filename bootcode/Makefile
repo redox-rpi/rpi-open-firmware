@@ -36,6 +36,10 @@ NETBOOT ?= 0
 # TFTP_SERVER=IP (with NETBOOT=1): always that server, not the one DHCP
 # names (a home router names itself as the next server)
 TFTP_SERVER ?=
+# VC_MEM_MB=n (test builds): the VideoCore's part of the SDRAM in MB, a
+# multiple of 16, instead of 32; the ARM gets that much less. 48 gives the
+# 3B+ room for two 1080p framebuffers (#134)
+VC_MEM_MB ?=
 # TFTP_DIR=dir (with NETBOOT=1): the files from that directory on the
 # server, not from the one named after the board serial (tests)
 TFTP_DIR ?=
@@ -44,8 +48,11 @@ TFTP_PORT ?=
 # TFTP_BLKSIZE=n, TFTP_WINDOW=n (with NETBOOT=1): other than 8192 and 1
 TFTP_BLKSIZE ?=
 TFTP_WINDOW ?=
-# NET_GIGABIT=1 (with NETBOOT=1): the link at 1000 Mbit, not 100
-NET_GIGABIT ?= 0
+# NET_PHY_RESET=1 (with NETBOOT=1): reset the PHY and negotiate 100 Mbit
+# again, instead of keeping the negotiation that started at power-on
+NET_PHY_RESET ?= 0
+# NET_NO_LRST=1 (with NETBOOT=1, test): keep the PHY and skip the LAN7800 lite reset
+NET_NO_LRST ?= 0
 # LOAD_CRC=1: the CRC-32 of every loaded file on the serial line (kernel,
 # devicetree, armstub; it costs about 0.5 s for kernel8.img, #44), and of
 # the initramfs (tests of the SD reads, #34; about 1 s per 10 MB on the VPU)
@@ -82,6 +89,9 @@ SRCS += usb.c lan78xx.c net.c
 ifneq ($(TFTP_SERVER),)
 CFLAGS += -DTFTP_SERVER='"$(TFTP_SERVER)"'
 endif
+ifneq ($(VC_MEM_MB),)
+CFLAGS += -DVC_MEM_MB=$(VC_MEM_MB)u
+endif
 ifneq ($(TFTP_DIR),)
 CFLAGS += -DTFTP_DIR='"$(TFTP_DIR)"'
 endif
@@ -94,7 +104,7 @@ endif
 ifneq ($(TFTP_WINDOW),)
 CFLAGS += -DTFTP_WINDOW=$(TFTP_WINDOW)u
 endif
-CFLAGS += -DNET_GIGABIT=$(NET_GIGABIT)
+CFLAGS += -DNET_PHY_RESET=$(NET_PHY_RESET) -DNET_NO_LRST=$(NET_NO_LRST)
 endif
 ifneq ($(KERNEL),)
 CFLAGS += -DBOOT_KERNEL='"$(KERNEL)"'

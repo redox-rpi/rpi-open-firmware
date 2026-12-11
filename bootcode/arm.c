@@ -129,38 +129,78 @@ static void arm_clock(void) {
 	CM_PLLB = CM_PASSWORD | CM_PLLB_DIGRST_SET | CM_PLLB_ANARST_SET | CM_PLLB_HOLDARM_SET | CM_PLLB_LOADARM_SET;
 	CM_PLLB = CM_PASSWORD | CM_PLLB_DIGRST_SET | CM_PLLB_ANARST_SET | CM_PLLB_HOLDARM_SET;
 	CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET;
-	/* the channel stays held until PLLB has locked (#127) */
+	/*
+	 * The channel stays held until PLLB has locked (#127), up to 10 ms and
+	 * one more 10 ms; then it is released anyway, with an error line.
+	 */
 	uint32_t us = pllb_lock_wait(true);
+	if (!us)
+		us = pllb_lock_wait(false);
 	CM_PLLB = CM_PASSWORD;
 	CM_ARMCTL = CM_PASSWORD | 4 | CM_ARMCTL_ENAB_SET; /* source 4 = PLLB ARM */
 	if (us)
 		printf("arm: PLLB locked in %u us\n", us);
 	else
-		printf("err arm: PLLB not locked after 10 ms (CM_LOCK %08X)\n", CM_LOCK);
+		printf("err arm: PLLB not locked after 20 ms (CM_LOCK %08X), ARM channel released anyway\n", CM_LOCK);
 }
 
 /*
  * ARM clock changes for the mailbox (rpi-firmwared's governor, tag
- * 0x00038002). Pi test row 404: moving PLLB to 2400 MHz with the feedback
- * prescaler (ANA1 bit 14 written alone) never locked and left the ARM
- * stalled. So now PLLB stays between 600 and 1750 MHz, where arm_clock()'s
- * 939 MHz and its ANA values work, with no ANA write: up to 875 MHz the
- * ARM channel divides PLLB by 2, above that by 1. The channel is held
- * while PLLB relocks, so the cores just stop for a moment (the generic
- * timer runs from the crystal). If PLLB does not lock, the old setting
- * goes back before the hold is released. There is no PMIC voltage
+ * 0x00038002). The ARM channel always divides PLLB by 2, and only the
+ * PLLB VCO moves: 1200 MHz for 600 MHz, 2000 MHz for 1000 MHz, 2400 MHz
+ * for 1200 MHz (#143). Switching the channel divider between /2 and /1
+ * while Redox ran crashed it on the 3B+ (Pi test 811) and on the Zero
+ * 2 W (#139); the reference firmware keeps the divider at /2 and moves
+ * the VCO (our register dump, Pi test 778).
+ *
+ * Above 1750 MHz the VCO needs the x2 feedback prescaler (ANA1 bit 14),
+ * as Linux's clk-bcm2835 does it. The four ANA registers reach the PLL as
+ * one transfer when ANA0 is written, so they are always written ANA3 to
+ * ANA0; Pi test row 404 wrote ANA1 alone, and PLLB never locked. When
+ * the prescaler goes on, NDIV/FRAC change first and the ANA registers
+ * after; when it goes off, the ANA registers first. So the VCO never runs
+ * above the old or the new rate on the way.
+ *
+ * The channel is held while PLLB relocks, so the cores just stop for a
+ * moment (the generic timer runs from the crystal). If PLLB does not
+ * lock, the old setting goes back before the hold is released. A request
+ * for the rate in use changes nothing and does not hold the channel. There is no PMIC voltage
  * control yet, so the top rate is capped (arm_max_mhz, monitor "armmax").
  */
 #define ARM_MIN_MHZ 600u
 uint32_t arm_max_mhz = 1200;
+/*
+ * The clock the ARM starts at (rof #44): boot64 sets it to the top rate,
+ * so the kernel and the services before rpi-firmwared run at full speed
+ * instead of arm_clock()'s 469 MHz, and the governor's first raise, a
+ * clock change while Redox runs (#139), has nothing left to do. 0 keeps
+ * 469 MHz (the monitor's arm command).
+ */
+uint32_t arm_start_mhz;
 static uint32_t g_arm_ndiv = 48, g_arm_frac = 0xeaaa8, g_arm_div = 2;
+static bool g_arm_pre;
+
+#define ARM_DIV 2u
+#define PLLB_ANA1 0x140000u    /* arm_clock()'s value */
+#define PLLB_ANA1_PRE 0x4000u  /* x2 feedback prescaler */
+#define PLLB_MAX_FB_KHZ 1750000u
 
 uint32_t arm_khz(void) {
-	return (19200u * g_arm_ndiv + (((g_arm_frac >> 4) * 19200u) >> 16)) / g_arm_div;
+	uint32_t fb = 19200u * g_arm_ndiv + (((g_arm_frac >> 4) * 19200u) >> 16);
+	return fb * (g_arm_pre ? 2u : 1u) / g_arm_div;
 }
 
 /* what PLLB is programmed to (arm_clock), apart from the rate in use */
 static uint32_t g_pll_ndiv = 48, g_pll_frac = 0xeaaa8;
+static bool g_pll_pre;
+
+/* ANA3 to ANA0: the PLL takes all four when ANA0 is written */
+static void pllb_ana(bool pre) {
+	A2W_PLLB_ANA3 = A2W_PASSWORD | 0x100;
+	A2W_PLLB_ANA2 = A2W_PASSWORD | 0x0;
+	A2W_PLLB_ANA1 = A2W_PASSWORD | PLLB_ANA1 | (pre ? PLLB_ANA1_PRE : 0);
+	A2W_PLLB_ANA0 = A2W_PASSWORD | 0x0;
+}
 
 /*
  * Wait for PLLB's lock (rof #127). CM_LOCK has a raw lock bit (LOCKB) and a
@@ -197,18 +237,22 @@ static uint32_t pllb_lock_wait(bool changed) {
 }
 
 /*
- * PLLB to ndiv/frac and the ARM channel to div; the channel must be held.
- * PLLB is written only when ndiv or frac change: between 600 and 1200 MHz
- * the VCO stays at 1200 MHz and only the channel divider changes, which
- * needs no relock. True when PLLB was written.
+ * PLLB to ndiv/frac with or without the prescaler, and the ARM channel to
+ * div; the channel must be held. True when PLLB was written.
  */
-static bool pllb_set(uint32_t ndiv, uint32_t frac, uint32_t div) {
-	bool changed = ndiv != g_pll_ndiv || frac != g_pll_frac;
+static bool pllb_set(uint32_t ndiv, uint32_t frac, bool pre, uint32_t div) {
+	bool changed = ndiv != g_pll_ndiv || frac != g_pll_frac || pre != g_pll_pre;
 	if (changed) {
+		bool ana_first = g_pll_pre && !pre;
+		if (ana_first && pre != g_pll_pre)
+			pllb_ana(pre);
 		A2W_PLLB_FRAC = A2W_PASSWORD | frac;
 		A2W_PLLB_CTRL = A2W_PASSWORD | 0x20000 | 0x1000 | ndiv;
+		if (!ana_first && pre != g_pll_pre)
+			pllb_ana(pre);
 		g_pll_ndiv = ndiv;
 		g_pll_frac = frac;
+		g_pll_pre = pre;
 	}
 	if (div != g_arm_div) {
 		A2W_PLLB_ARM = A2W_PASSWORD | div;
@@ -223,40 +267,60 @@ uint32_t arm_set_mhz(uint32_t mhz) {
 		mhz = ARM_MIN_MHZ;
 	if (mhz > arm_max_mhz)
 		mhz = arm_max_mhz;
-	uint32_t div = mhz > 875u ? 1 : 2;
+	uint32_t div = ARM_DIV;
 	uint32_t vco_khz = mhz * 1000u * div;
-	uint32_t ndiv = vco_khz / 19200u, rem = vco_khz % 19200u;
+	bool pre = vco_khz > PLLB_MAX_FB_KHZ;
+	uint32_t fb_khz = pre ? vco_khz / 2u : vco_khz;
+	uint32_t ndiv = fb_khz / 19200u, rem = fb_khz % 19200u;
 	uint32_t frac = rem * 4096u / 75u; /* rem * 2^20 / 19200 */
 	uint32_t lock_before = CM_LOCK;
 
+	if (g_pllb_up && ndiv == g_arm_ndiv && frac == g_arm_frac && pre == g_arm_pre &&
+	    div == g_arm_div)
+		return arm_khz(); /* the rate in use: no hold */
+
 	CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET;
 	udelay(1);
-	bool changed = pllb_set(ndiv, frac, div);
+	bool changed = pllb_set(ndiv, frac, pre, div);
 	uint32_t lock_us = pllb_lock_wait(changed);
 	bool locked = lock_us != 0;
+	uint32_t old_us = 1; /* the old rate's relock after a failed change */
 	uint32_t lock_after = CM_LOCK;
 	if (locked) {
 		g_arm_ndiv = ndiv;
 		g_arm_frac = frac;
+		g_arm_pre = pre;
 		g_arm_div = div;
 	} else {
-		pllb_set(g_arm_ndiv, g_arm_frac, g_arm_div);
+		pllb_set(g_arm_ndiv, g_arm_frac, g_arm_pre, g_arm_div);
 		/* also the old channel divider, which pllb_set skipped */
 		A2W_PLLB_ARM = A2W_PASSWORD | g_arm_div;
 		CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET | CM_PLLB_LOADARM_SET;
 		CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET;
-		pllb_lock_wait(true);
+		/*
+		 * The old rate must lock again before the hold goes (#127). If it
+		 * does not either, a second 10 ms; after that the channel is
+		 * released anyway (the cores cannot stay stopped), with an error
+		 * line that says so.
+		 */
+		old_us = pllb_lock_wait(true);
+		if (!old_us)
+			old_us = pllb_lock_wait(false);
 	}
 	CM_PLLB = CM_PASSWORD;
 	g_lock_us = lock_us;
 	g_lock_changed = changed;
 	if (g_arm_quiet && locked)
 		return arm_khz();
-	printf("arm: clock %u MHz %s (ndiv %u frac %05X div %u, %s %u us), CM_LOCK %08X -> %08X, "
+	printf("%sarm: clock %u MHz %s (ndiv %u frac %05X%s div %u, %s %u us), CM_LOCK %08X -> %08X, "
 	       "CTRL %08X FRAC %08X ARM %08X, now %u kHz\n",
-	       mhz, locked ? "set" : "NOT LOCKED, old clock back", ndiv, frac, div,
+	       locked ? "" : "err ", mhz, locked ? "set" : "NOT LOCKED, old clock back", ndiv, frac,
+	       pre ? " x2" : "", div,
 	       changed ? "PLLB relocked in" : "divider only, held", lock_us, lock_before, lock_after,
 	       A2W_PLLB_CTRL, A2W_PLLB_FRAC, A2W_PLLB_ARM, arm_khz());
+	if (!locked && !old_us)
+		printf("err arm: PLLB not locked at the old clock either after 20 ms (CM_LOCK %08X), "
+		       "ARM channel released anyway\n", CM_LOCK);
 	return arm_khz();
 }
 
@@ -328,6 +392,8 @@ bool arm_start(bool aarch64) {
 	ARM_CONTROL1 |= ARM_C1_PERSON;
 
 	arm_clock();
+	if (arm_start_mhz)
+		arm_set_mhz(arm_start_mhz); /* before the ARM runs: no core is held */
 	if (!arm_power_on())
 		return false;
 	/* answer the mailbox (memory, revision, MAC, clocks) once the ARM runs */

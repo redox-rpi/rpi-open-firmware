@@ -8,6 +8,7 @@
 #include "hw.h"
 #include "armstub8-builtin.h"
 #if NETBOOT
+#include "lan78xx.h"
 #include "net.h"
 #endif
 
@@ -89,8 +90,20 @@ static char g_prefix[40]; /* "1a2b3c4d/", the build's TFTP_DIR= and "/", or "" *
 static bool net_start(void) {
 	bs_step(15, "network boot: ", "USB and Ethernet");
 	uint32_t t0 = timer_us();
-#if NET_GIGABIT
-	net_set_link(1u); /* ETH_GIGABIT: about 1.2 s more for the link, less time per block */
+	/*
+	 * usb_power_on() pulses the LAN7800's reset, and its PHY starts to
+	 * negotiate right away, advertising every mode. Keep that (ETH_NO_PHY)
+	 * instead of a PHY reset and a restart: the link is then up about when
+	 * USB has found the chip, usually at 1000 Mbit, which also loads
+	 * faster (Test 720: 14 against 9.5 MB/s). NET_PHY_RESET=1: the old
+	 * way, a restart at 100 Mbit.
+	 */
+#if NET_PHY_RESET
+	net_set_link(0);
+#elif NET_NO_LRST
+	net_set_link(ETH_NO_PHY | ETH_NO_LRST); /* test: does the lite reset restart the PHY? */
+#else
+	net_set_link(ETH_NO_PHY);
 #endif
 	if (!usb_power_on() || !net_dhcp())
 		return false;
@@ -328,9 +341,11 @@ static void read_config(struct boot_cfg *c) {
 	if (n < 0) {
 		printf("boot64: no %s, defaults\n", BOOT_CONFIG);
 		cfg_parse(c, "", 0, board_type(), 0, 0);
+		con_config(false);
 		return;
 	}
 	cfg_parse(c, (const char *)B64_INITRD, (uint32_t)n, board_type(), GP_LEV0, GP_LEV1);
+	con_config(c->uart_2ndstage);
 	printf("boot64: %s: kernel %s, initramfs %s, armstub %s, device_tree %s, %u overlays%s\n", BOOT_CONFIG,
 	       c->kernel, c->initramfs[0] ? c->initramfs : "-", c->armstub[0] ? c->armstub : "built-in",
 	       c->device_tree_set ? (c->device_tree[0] ? c->device_tree : "none") : "default", c->n_overlays,
@@ -508,6 +523,7 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 	/* printed before the start: the ARM's first line came in the middle of
 	 * it otherwise (Pi test 466: "rpi-boot-stub: devicok boot64") */
 	printf("ok boot64, the serial line is the ARM's now\n");
+	arm_start_mhz = arm_max_mhz; /* full speed from the first instruction (#44) */
 	if (arm_start(true))
 		mbox_serve();
 	printf("err boot64: the ARM did not start\n");
