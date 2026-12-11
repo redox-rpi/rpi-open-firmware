@@ -56,7 +56,10 @@ extern enum ram_size g_ram_size;
  * last VC_MEM bytes of the SDRAM (boot screen panel, the ARM's
  * framebuffer). sdram_init() sets both from the size it detects; until
  * then (and in the resim tests) they are the 1 GB values. */
-#define VC_MEM 0x2000000u /* 32 MB */
+#ifndef VC_MEM_MB
+#define VC_MEM_MB 32u /* Makefile VC_MEM_MB= for test builds; config.txt gpu_mem= is #135 */
+#endif
+#define VC_MEM (VC_MEM_MB * 0x100000u)
 extern uint32_t g_ram_bytes, g_arm_mem;
 void sdram_init(void);
 void sdram_size_kept(void); /* SDRAM already up: the size from SD_SB */

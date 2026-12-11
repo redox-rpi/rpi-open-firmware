@@ -98,6 +98,45 @@ int main(void) {
 	beat(10000000u);
 	beat(15000000u);
 
+	/*
+	 * Double buffering (#134): 1920x1080 with a virtual 1920x2160 at
+	 * 32 bit. 1 GB board: 12 MB room, refused, the old virtual size stays.
+	 * 512 MB board (Zero 2 W): 28 MB room, taken; the offset pans to the
+	 * second half, past it is refused.
+	 */
+	static const uint32_t fb[] = {
+		0, 0,
+		0x00048003, 8, 8, 1920, 1080, /* [2] physical size */
+		0x00048004, 8, 8, 1920, 2160, /* [7] virtual size */
+		0x00048005, 4, 4, 32,         /* [12] depth */
+		0x00040001, 8, 4, 16, 0,      /* [16] allocate */
+		0,
+	};
+	for (int ram = 0; ram < 2; ram++) {
+		if (ram) {
+			g_ram_bytes = 0x20000000u;
+			g_arm_mem = g_ram_bytes - VC_MEM;
+		}
+		for (unsigned i = 0; i < sizeof fb / sizeof fb[0]; i++)
+			b[i] = fb[i];
+		b[0] = sizeof fb;
+		property(REQ);
+		printf("FB%u virtual %ux%u base %08X size %08X\n", ram ? 512 : 1024, b[10], b[11], b[19], b[20]);
+	}
+	static const uint32_t pan[] = {
+		0, 0,
+		0x00048009, 8, 8, 0, 1080, /* [2] virtual offset */
+		0,
+	};
+	for (unsigned y = 1080; y <= 1081; y++) {
+		for (unsigned i = 0; i < sizeof pan / sizeof pan[0]; i++)
+			b[i] = pan[i];
+		b[6] = y;
+		b[0] = sizeof pan;
+		property(REQ);
+		printf("PAN %u -> %u,%u\n", y, b[5], b[6]);
+	}
+
 	printf("mbox-sim: end\n");
 	return 0;
 }
