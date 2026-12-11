@@ -38,6 +38,10 @@ void udelay(uint32_t us);
 /* uart.c */
 void uart_init(void);
 void uart_putc(char c);
+/* printf.c: quiet release console until config.txt says uart_2ndstage=1 (rof #86) */
+void con_buffer(void);
+void con_loud(void);
+void con_config(bool verbose);
 int uart_getc_timeout(uint32_t timeout_us);
 
 /* printf.c: no format attribute, because uint32_t is long on VC4 while
@@ -72,7 +76,9 @@ void watchdog_reset(void) __attribute__((noreturn));
 bool arm_start(bool aarch64);
 extern uint32_t arm_max_mhz;
 uint32_t arm_set_mhz(uint32_t mhz);
+extern uint32_t arm_start_mhz; /* the ARM starts at this clock, 0 = 469 MHz (#44) */
 uint32_t arm_khz(void);
+void arm_switch_test(uint32_t lo, uint32_t hi, uint32_t n);
 
 /* sd.c, fat.c (monitor builds): read the SD card and its FAT partition */
 struct sd_card { bool ready, high_capacity, wide; uint32_t mb; char name[6]; };
@@ -119,6 +125,7 @@ struct boot_cfg {
 	uint32_t diag_period; /* diag_period=US: start the sampler at boot (#66) */
 	uint32_t arm_freq;    /* arm_freq=MHZ: top ARM clock, 0 = default */
 	uint32_t temp_limit; /* temp_limit= in C, 0 = not set (#108) */
+	bool uart_2ndstage;  /* uart_2ndstage=1: the firmware's boot log on serial (#86) */
 };
 void cfg_defaults(struct boot_cfg *c);
 void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board_type, uint32_t lev0, uint32_t lev1);
@@ -137,6 +144,7 @@ uint32_t crc32(const volatile uint8_t *p, uint32_t n);
 extern bool g_mbox_on;
 void mbox_start(void);
 uint32_t board_revision(void); /* OTP row 30, e.g. a020d3 (3B+), 902120 (Zero 2 W) */
+uint32_t board_serial(void);   /* OTP row 28; the MAC address is b8:27:eb + its low 24 bits */
 #define BOARD_TYPE_3BP 0x0du /* board type, bits 4..11 of the revision */
 void mbox_poll(void);
 /* diag.c: display/graphics sampler into a ring buffer for the ARM (#66) */
@@ -153,12 +161,18 @@ uint32_t thermal_flags(void);  /* mailbox tag 0x00030046 */
 uint32_t thermal_set_arm_mhz(uint32_t mhz); /* the OS's rate, returns kHz */
 void thermal_set_limit(uint32_t c); /* temp_limit= in C, 40..85 */
 int32_t thermal_limit_mc(void);   /* mailbox tag 0x0003000a */
+/* rng.c (#90): start the hardware RNG early, so the OS does not wait for it */
+void rng_start(void);
 void mbox_serve(void) __attribute__((noreturn));
 /* monitor: ask for a framebuffer through the real tag path, as U-Boot does */
 bool mbox_fb_test(uint32_t w, uint32_t h, uint32_t depth, uint32_t order, uint32_t *base, uint32_t *pitch);
 
 /* power.c (monitor builds): image and USB power domains, USB PHY */
 bool usb_power_on(void);
+/* power.c: V3D powered and its performance counters (rof #66, monitor) */
+bool v3d_power_on(void);
+uint32_t v3d_khz(void);
+void v3d_counters(uint32_t first, uint32_t us);
 bool image_domain_on(void);
 
 /* the ARM's framebuffer as the mailbox describes it (mbox.c g_fb) */
