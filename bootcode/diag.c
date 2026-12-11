@@ -20,7 +20,8 @@
  *     status (raw), ARM clock word (bits 31:30 the ARM channel divider,
  *     29:0 the PLLB feedback NDIV.FRAC with the x2 prescaler applied:
  *     armclk.h, #150),
- *     marker as it was at this sample
+ *     marker as it was at this sample. Version 2 records had the clock
+ *     word as ndiv in 29:20 and frac in 19:0, without the prescaler.
  *
  * The devicetree's /chosen redox-rpi,diag-ring = <ARM address, bytes>
  * names the ring (boot64.c), so a reader (redox-rpi tools/diagread, Redox
@@ -54,7 +55,7 @@
 #define D_TS_STAT R(0x7e212004)
 
 #define DIAG_MAGIC 0x47414944u /* "DIAG" little-endian */
-#define DIAG_VERSION 2u
+#define DIAG_VERSION 3u /* 3: clock word with the prescaler (#150); 2: AXI words */
 #define DIAG_HDR_WORDS 16u
 #define DIAG_REC_WORDS 8u
 #define DIAG_REC_WORDS_AXI 32u
