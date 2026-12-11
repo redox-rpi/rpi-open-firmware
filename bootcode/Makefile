@@ -36,6 +36,10 @@ NETBOOT ?= 0
 # TFTP_SERVER=IP (with NETBOOT=1): always that server, not the one DHCP
 # names (a home router names itself as the next server)
 TFTP_SERVER ?=
+# VC_MEM_MB=n (test builds): the VideoCore's part of the SDRAM in MB, a
+# multiple of 16, instead of 32; the ARM gets that much less. 48 gives the
+# 3B+ room for two 1080p framebuffers (#134)
+VC_MEM_MB ?=
 # TFTP_DIR=dir (with NETBOOT=1): the files from that directory on the
 # server, not from the one named after the board serial (tests)
 TFTP_DIR ?=
@@ -84,6 +88,9 @@ ifeq ($(NETBOOT),1)
 SRCS += usb.c lan78xx.c net.c
 ifneq ($(TFTP_SERVER),)
 CFLAGS += -DTFTP_SERVER='"$(TFTP_SERVER)"'
+endif
+ifneq ($(VC_MEM_MB),)
+CFLAGS += -DVC_MEM_MB=$(VC_MEM_MB)u
 endif
 ifneq ($(TFTP_DIR),)
 CFLAGS += -DTFTP_DIR='"$(TFTP_DIR)"'

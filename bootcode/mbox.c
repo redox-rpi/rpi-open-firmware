@@ -234,7 +234,19 @@ static uint32_t g_power[POWER_DEVICES];
  * VideoCore's part of the memory, above MBOX_ARM_MEM_SIZE.
  */
 #define FB_BASE (MBOX_ARM_MEM_SIZE + 0x400000u)
-#define FB_MAX 0xc00000u /* 12 MB, below the end of the SDRAM (VC_MEM is 32 MB) */
+/*
+ * Room for the framebuffer (#134): from FB_BASE to the end of the SDRAM,
+ * but not into 0x3f000000 and up, which a 1 GB board's ARM sees as its
+ * peripherals. With the 32 MB VideoCore part: 12 MB on the 3B+ (1 GB),
+ * 28 MB on the Zero 2 W (512 MB). Two 1920x1080 buffers at 32 bit
+ * (rpi-fbd's double buffering, 1920x2160) need 16200 KB, so they fit on
+ * the Zero 2 W; on the 3B+ only with a larger VideoCore part (#135).
+ */
+#define FB_ARM_TOP 0x3f000000u
+static uint32_t fb_room(void) {
+	uint32_t top = g_ram_bytes < FB_ARM_TOP ? g_ram_bytes : FB_ARM_TOP;
+	return top > FB_BASE ? top - FB_BASE : 0;
+}
 
 /* with HDMI (#442) the physical size is the screen's: 1920x1080 */
 #if HDMI
@@ -276,9 +288,32 @@ static void fb_show(void) {
 
 static uint32_t fb_pitch(void) { return g_fb.vw * ((g_fb.depth + 7) / 8); }
 
+static bool fb_valid(uint32_t vw, uint32_t vh, uint32_t depth) {
+	return vw && vh && vw <= 4096 && vh <= 4096 && (depth == 8 || depth == 16 || depth == 24 || depth == 32);
+}
+
 static bool fb_fits(uint32_t vw, uint32_t vh, uint32_t depth) {
-	return vw && vh && vw <= 4096 && vh <= 4096 && (depth == 8 || depth == 16 || depth == 24 || depth == 32) &&
-	       vw * ((depth + 7) / 8) * vh <= FB_MAX;
+	return fb_valid(vw, vh, depth) && vw * ((depth + 7) / 8) * vh <= fb_room();
+}
+
+/*
+ * A set tag the framebuffer cannot take keeps the old value, which the
+ * answer shows (as start.elf answers what it really set); this line says
+ * why, in every build, like the other mailbox errors.
+ */
+static void fb_refused(const char *what, uint32_t vw, uint32_t vh, uint32_t depth) {
+	if (fb_valid(vw, vh, depth))
+		printf("mbox: framebuffer %s %ux%u at %u bit refused: needs %u KB, room %u KB\n", what, vw, vh,
+		       depth, vw * ((depth + 7) / 8) * vh / 1024, fb_room() / 1024);
+	else
+		printf("mbox: framebuffer %s %ux%u at %u bit refused: not a size or depth we show\n", what, vw, vh,
+		       depth);
+}
+
+/* the window w x h at the virtual offset must lie in the virtual buffer */
+static bool fb_offset_ok(uint32_t x, uint32_t y) {
+	uint32_t w = g_fb.w < g_fb.vw ? g_fb.w : g_fb.vw, h = g_fb.h < g_fb.vh ? g_fb.h : g_fb.vh;
+	return x <= g_fb.vw - w && y <= g_fb.vh - h;
 }
 
 /* ---- tags ---- */
@@ -433,6 +468,12 @@ static bool handle(volatile struct tag *t) {
 
 	/* framebuffer (see g_fb) */
 	case 0x00040001: /* allocate: alignment -> bus base, size */
+		if (!fb_fits(g_fb.vw, g_fb.vh, g_fb.depth)) {
+			/* cannot happen through the set tags; base 0, size 0 as start.elf */
+			fb_refused("allocate", g_fb.vw, g_fb.vh, g_fb.depth);
+			reply(t, r, 8);
+			return true;
+		}
 		g_fb.allocated = true;
 		FB_CHANGED();
 		r[0] = 0xc0000000u | FB_BASE;
@@ -453,6 +494,8 @@ static bool handle(volatile struct tag *t) {
 			g_fb.w = a;
 			g_fb.h = b;
 			FB_CHANGED();
+		} else {
+			fb_refused("size", a, b, g_fb.depth);
 		}
 		/* fall through */
 	case 0x00040003: /* get physical size */
@@ -465,7 +508,22 @@ static bool handle(volatile struct tag *t) {
 		if (fb_fits(a, b, g_fb.depth)) {
 			g_fb.vw = a;
 			g_fb.vh = b;
+			if (!fb_offset_ok(g_fb.xoff, g_fb.yoff))
+				g_fb.xoff = g_fb.yoff = 0;
 			FB_CHANGED();
+		} else {
+			/*
+			 * As start.elf: what does not fit gives one buffer of the
+			 * physical size, so the answer shows a single buffer
+			 * (rpi-fbd then draws without double buffering).
+			 */
+			fb_refused("virtual size", a, b, g_fb.depth);
+			if (fb_fits(g_fb.w, g_fb.h, g_fb.depth)) {
+				g_fb.vw = g_fb.w;
+				g_fb.vh = g_fb.h;
+				g_fb.xoff = g_fb.yoff = 0;
+				FB_CHANGED();
+			}
 		}
 		/* fall through */
 	case 0x00040004:
@@ -478,6 +536,8 @@ static bool handle(volatile struct tag *t) {
 		if (fb_fits(g_fb.vw, g_fb.vh, a)) {
 			g_fb.depth = a;
 			FB_CHANGED();
+		} else {
+			fb_refused("depth", g_fb.vw, g_fb.vh, a);
 		}
 		/* fall through */
 	case 0x00040005:
@@ -507,10 +567,15 @@ static bool handle(volatile struct tag *t) {
 		r[0] = fb_pitch();
 		reply(t, r, 4);
 		return true;
-	case 0x00048009: /* set virtual offset */
-		g_fb.xoff = a;
-		g_fb.yoff = b;
-		FB_CHANGED();
+	case 0x00048009: /* set virtual offset: pans, e.g. between two buffers */
+		if (fb_offset_ok(a, b)) {
+			g_fb.xoff = a;
+			g_fb.yoff = b;
+			FB_CHANGED();
+		} else {
+			printf("mbox: framebuffer offset %u,%u refused: the %ux%u window leaves the %ux%u buffer\n", a,
+			       b, g_fb.w, g_fb.h, g_fb.vw, g_fb.vh);
+		}
 		/* fall through */
 	case 0x00040009:
 	case 0x00044009:
