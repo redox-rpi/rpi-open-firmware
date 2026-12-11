@@ -126,6 +126,7 @@ struct boot_cfg {
 	char overlay[CFG_OVERLAYS][32];
 	uint32_t n_overlays, unknown_filters;
 	uint32_t diag_period; /* diag_period=US: start the sampler at boot (#66) */
+	bool diag_axi;        /* diag_axi=1: with AXI bus counters */
 	uint32_t arm_freq;    /* arm_freq=MHZ: top ARM clock, 0 = default */
 	uint32_t temp_limit; /* temp_limit= in C, 0 = not set (#108) */
 	bool uart_2ndstage;  /* uart_2ndstage=1: the firmware's boot log on serial (#86) */
@@ -151,6 +152,7 @@ uint32_t board_serial(void);   /* OTP row 28; the MAC address is b8:27:eb + its 
 #define BOARD_TYPE_3BP 0x0du /* board type, bits 4..11 of the revision */
 void mbox_poll(void);
 /* diag.c: display/graphics sampler into a ring buffer for the ARM (#66) */
+#define DIAG_AXI 0x80000000u /* with diag_start's period: AXI bus counters too */
 void diag_start(uint32_t period_us); /* 0 stops */
 void diag_poll(void);
 void diag_dump(uint32_t count);
@@ -200,6 +202,7 @@ extern bool g_hdmi_log;
 bool hdmi_on(uint32_t rgb);
 void hdmi_fb(const struct fb_view *v); /* show it (v == NULL: background only) */
 void hdmi_status(void);
+bool hdmi_wait_frame(uint32_t timeout_us); /* next frame started (#152) */
 
 /* bootscreen.c (HDMI=1 builds): title, progress bar and boot steps on HDMI
  * until the ARM shows its own framebuffer (#430). The panel lies at the

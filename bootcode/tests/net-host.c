@@ -1,7 +1,8 @@
 /*
  * net-host.c: net.c's TFTP client against a simulated server on the
  * host (rof #120): plain blocks, IP fragments in and out of order, a lost
- * fragment, block counter wrap. Run: bootcode/tests/net-test.sh.
+ * fragment, block counter wrap; with NET_ZERO=1 through the RTL8152 calls
+ * (Zero 2 W). Run: bootcode/tests/net-test.sh.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -34,6 +35,17 @@ bool lan78xx_start(const struct usb_dev *d, uint32_t l, uint32_t f) { (void)d; (
 static const uint8_t mac[6] = {0xb8, 0x27, 0xeb, 1, 2, 3};
 const uint8_t *lan78xx_mac(void) { return mac; }
 void lan78xx_stop(void) {}
+/* NET_ZERO=1: the Zero 2 W, so net.c takes the RTL8152 calls; they reach the
+ * same simulated wire as the LAN7800 ones */
+#include "../rtl8152.h"
+uint32_t board_revision(void) { return getenv("NET_ZERO") ? 0x902120u : 0xa020d3u; }
+bool rtl8152_start(const struct usb_dev *d, uint32_t l) { (void)d; (void)l; return true; }
+const uint8_t *rtl8152_mac(void) { return mac; }
+void rtl8152_stop(void) {}
+const char *rtl8152_link(void) { return "100 Mbit full"; }
+uint32_t rtl8152_version(void) { return 0x4c10u; }
+int rtl8152_send(const void *frame, uint32_t len) { return lan78xx_send(frame, len); }
+int rtl8152_recv_ref(const uint8_t **frame) { return lan78xx_recv_ref(frame); }
 #include "net.h"
 #include "../net.c"
 
