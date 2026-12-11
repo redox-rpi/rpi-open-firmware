@@ -2,7 +2,8 @@
  * net.c: Ethernet, ARP, IPv4, UDP, a DHCP client and a TFTP client for
  * network boot (rof #119 N4, #120 N5).
  *
- * Polled, one frame at a time, over the LAN7800 driver (lan78xx.c). Only
+ * Polled, one frame at a time, over the LAN7800 driver (lan78xx.c) on the
+ * Pi 3B+ or the RTL8152 driver (rtl8152.c) on the Zero 2 W's HAT. Only
  * what a boot loader needs: no IP fragments (TFTP blocks stay below the
  * MTU), no IP options, UDP checksums not checked when zero.
  *
@@ -16,6 +17,7 @@
 #include "hw.h"
 #include "lan78xx.h"
 #include "net.h"
+#include "rtl8152.h"
 #include "usb.h"
 #include <stddef.h>
 
@@ -36,6 +38,7 @@ static uint8_t g_arp_mac[6];
 static const uint8_t *g_frame; /* received, in the USB DMA buffer until the next receive */
 static uint8_t g_tx[1536];
 static uint32_t g_link_flags; /* lan78xx_start flags (ETH_GIGABIT) */
+static bool g_rtl;            /* the RTL8152 (Zero 2 W HAT), not the LAN7800 */
 
 /* the UDP packet handed out by net_poll */
 static const uint8_t *g_udp_data;
@@ -94,7 +97,7 @@ static int eth_send(const uint8_t *dst, uint32_t type, uint32_t len) {
 	memcpy(g_tx, dst, 6);
 	memcpy(g_tx + 6, g_mac, 6);
 	put16(g_tx + 12, type);
-	return lan78xx_send(g_tx, 14u + len);
+	return g_rtl ? rtl8152_send(g_tx, 14u + len) : lan78xx_send(g_tx, 14u + len);
 }
 
 static void arp_send(uint32_t op, const uint8_t *tha, uint32_t tpa) {
@@ -115,7 +118,7 @@ static void arp_send(uint32_t op, const uint8_t *tha, uint32_t tpa) {
 static bool frag_add(const uint8_t *ip, uint32_t ihl, uint32_t tot);
 
 static bool net_poll(void) {
-	int n = lan78xx_recv_ref(&g_frame);
+	int n = g_rtl ? rtl8152_recv_ref(&g_frame) : lan78xx_recv_ref(&g_frame);
 	if (n < 14)
 		return false;
 	const uint8_t *f = g_frame;
@@ -248,31 +251,60 @@ void net_set_link(uint32_t flags) {
 	g_link_flags = flags;
 }
 
-/* bring the LAN7800 up once */
+/* the Zero 2 W: board type 0x12 in revision bits 4..11 (boot64.c BOARD_ZERO2W) */
+static bool board_zero2w(void) {
+	return ((board_revision() >> 4) & 0xffu) == 0x12u;
+}
+
+/*
+ * Bring the Ethernet chip up once: the LAN7800 on the Pi 3B+, the RTL8152
+ * behind the HAT's hub on the Zero 2 W (#118). Each step and each failure
+ * also goes to the boot screen, since the Zero with the HAT often has no
+ * serial console.
+ */
 static bool net_up(void) {
 	if (g_up)
 		return true;
-	usb_want(0x0424, 0x7800);
+	g_rtl = board_zero2w();
+	uint16_t vid = g_rtl ? RTL8152_VID : 0x0424u, pid = g_rtl ? RTL8152_PID : 0x7800u;
+	const char *name = g_rtl ? "RTL8152" : "LAN7800";
+	usb_want(vid, pid);
 	bool ok = usb_probe_root();
 	usb_want(0, 0);
-	if (!ok)
-		return false;
-	const struct usb_dev *dev = usb_find(0x0424, 0x7800);
-	if (!dev) {
-		printf("err net: no LAN7800 (0424:7800) found\n");
+	if (!ok) {
+		bs_fail("network: ", "no USB device (HAT on?)");
 		return false;
 	}
-	if (!lan78xx_start(dev, 5000, g_link_flags))
+	const struct usb_dev *dev = usb_find(vid, pid);
+	if (!dev) {
+		printf("err net: no %s (%04X:%04X) found\n", name, vid, pid);
+		bs_fail("network: not found: ", name);
 		return false;
-	memcpy(g_mac, lan78xx_mac(), 6);
+	}
+	if (g_rtl) {
+		if (!rtl8152_start(dev, 5000)) {
+			bs_fail("network: RTL8152 ", "setup or link failed");
+			return false;
+		}
+		memcpy(g_mac, rtl8152_mac(), 6);
+		bs_update(17, "network: RTL8152 ", rtl8152_link());
+	} else {
+		if (!lan78xx_start(dev, 5000, g_link_flags))
+			return false;
+		memcpy(g_mac, lan78xx_mac(), 6);
+	}
 	g_up = true;
 	return true;
 }
 
-/* before the kernel starts: the LAN7800 and the USB as after power-on */
+/* before the kernel starts: the Ethernet chip and the USB as after power-on */
 void net_stop(void) {
-	if (g_up)
-		lan78xx_stop();
+	if (g_up) {
+		if (g_rtl)
+			rtl8152_stop();
+		else
+			lan78xx_stop();
+	}
 	usb_host_stop();
 	g_up = false;
 	g_ip = 0;
@@ -383,6 +415,7 @@ bool net_dhcp(void) {
 		return true;
 	}
 	printf("err net: no DHCP answer\n");
+	bs_fail("network: ", "no DHCP answer");
 	return false;
 }
 

@@ -305,6 +305,25 @@ static bool dvi_mode(void) {
 	return off && fifo;
 }
 
+/*
+ * Wait for the next frame (#152): until the HDMI frame counter moves, so
+ * the HVS has started a frame, and with it taken the display list
+ * hdmi_fb() wrote last. At most timeout_us, so a stalled or missing
+ * display cannot hold up the mailbox; the display sampler keeps its
+ * period meanwhile. True when a frame came.
+ */
+bool hdmi_wait_frame(uint32_t timeout_us) {
+	if (!g_running)
+		return false;
+	uint32_t f0 = XHD_FRAME_COUNT, t0 = timer_us();
+	while (XHD_FRAME_COUNT == f0) {
+		if (timer_us() - t0 > timeout_us)
+			return false;
+		diag_poll();
+	}
+	return true;
+}
+
 void hdmi_status(void) {
 	if (!(PM_IMAGE & PM_IMAGE_PERIRSTN_SET)) {
 		printf("hdmi: image power domain off, not reading the pixel valve or HD\n");
