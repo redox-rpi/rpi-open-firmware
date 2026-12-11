@@ -471,10 +471,21 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 	rng_start(); /* its warm-up runs while the files load */
 	/* the Zero 2 W's BCM2710A1 is rated for 1000 MHz; at 1200 MHz, with no
 	 * core voltage control, Redox crashed under load (an instruction
-	 * abort at PC 0 while logging in, right after the governor's switch) */
-	if (board_type() == BOARD_ZERO2W && arm_max_mhz > 1000u) {
-		arm_max_mhz = 1000u;
-		printf("boot64: Zero 2 W, ARM clock at most 1000 MHz\n");
+	 * abort at PC 0 while logging in, right after the governor's switch).
+	 * Its core regulator goes to forced PWM and the voltage for the top
+	 * rate now, before the ARM starts; then the voltage follows the clock
+	 * (rof #139). Without the regulator the clock stays at 600 MHz. */
+	if (board_type() == BOARD_ZERO2W) {
+		if (arm_max_mhz > 1000u)
+			arm_max_mhz = 1000u;
+		arm_core_dvs = ncp_start(arm_core_code(arm_max_mhz));
+		if (!arm_core_dvs) {
+			arm_max_mhz = 600u;
+			printf("err boot64: Zero 2 W without core voltage control, ARM clock at most 600 MHz\n");
+		} else {
+			printf("boot64: Zero 2 W, ARM clock at most %u MHz, core voltage follows it\n",
+			       arm_max_mhz);
+		}
 	}
 #if NETBOOT
 	g_net = net_start();
