@@ -9,6 +9,9 @@
  *   initramfs NAME [followkernel|ADDR], ramfsfile=NAME
  *                        the place is ours (after the devicetree); an
  *                        address is ignored with a message
+ *   auto_initramfs=1     with no initramfs line: kernelX.img loads
+ *                        initramfsX if there is one (kernel8.img:
+ *                        initramfs8), as Raspberry Pi OS cards expect (#68)
  *   armstub=NAME         default: the built-in armstub8
  *   device_tree=NAME     default by board; empty: no devicetree
  *   dtoverlay=NAME[,...] up to CFG_OVERLAYS, from overlays/NAME.dtbo;
@@ -142,10 +145,29 @@ static bool gpio_filter(const char *f, uint32_t n, const uint32_t lev[2], bool *
 	return true;
 }
 
+/* auto_initramfs=1 (#68): kernelX.img -> initramfsX, as Broadcom's firmware
+ * does; another kernel name gets no initramfs */
+static void auto_initramfs_name(struct boot_cfg *c) {
+	const char *k = c->kernel;
+	uint32_t n = clen(k);
+	if (n < 10 || !word_is(k, 6, "kernel") || !word_is(k + n - 4, 4, ".img"))
+		return;
+	char name[sizeof c->initramfs];
+	uint32_t x = n - 10, i = 0;
+	if (9 + x >= sizeof name)
+		return;
+	for (const char *s = "initramfs"; *s; s++)
+		name[i++] = *s;
+	for (uint32_t j = 0; j < x; j++)
+		name[i++] = k[6 + j];
+	copy_word(c->initramfs, sizeof c->initramfs, name, i, "initramfs");
+	c->initramfs_auto = true;
+}
+
 void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board_type, uint32_t lev0, uint32_t lev1) {
 	const uint32_t lev[2] = {lev0, lev1};
 	const char *p = txt, *end = txt + len;
-	bool model = true, gpio = true, other = true;
+	bool model = true, gpio = true, other = true, auto_initramfs = false;
 	while (p < end) {
 		const char *line = p;
 		while (p < end && *p != '\n' && *p != '\r')
@@ -258,6 +280,9 @@ void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board
 			uint32_t x;
 			if (number(v, vn, &x))
 				c->tftp_window = x < 1 ? 1 : x > 64 ? 64 : x;
+		} else if (eq && word_is(k, kn, "auto_initramfs")) {
+			uint32_t x;
+			auto_initramfs = number(v, vn, &x) && x != 0;
 		} else if (eq && word_is(k, kn, "uart_2ndstage")) {
 			uint32_t x;
 			if (number(v, vn, &x))
@@ -270,6 +295,8 @@ void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board
 	}
 	if (!c->kernel[0])
 		copy_word(c->kernel, sizeof c->kernel, "kernel8.img", clen("kernel8.img"), "kernel");
+	if (auto_initramfs && !c->initramfs[0])
+		auto_initramfs_name(c);
 	if (!c->cmdline[0])
 		copy_word(c->cmdline, sizeof c->cmdline, "cmdline.txt", clen("cmdline.txt"), "cmdline");
 }

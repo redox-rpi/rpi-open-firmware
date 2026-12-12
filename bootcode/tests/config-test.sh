@@ -53,6 +53,17 @@ expect "no tftp keys: the build's" "$t/std.txt" d 0 "tftp=0/0 "
 expect "standard card, Zero 2 W" "$t/std.txt" 12 0 "boarddtb=bcm2710-rpi-zero-2-w.dtb" "overlays=disable-bt,mmc "
 printf '' > "$t/empty.txt"
 expect "no config: defaults" "$t/empty.txt" d 0 "kernel=kernel8.img " "initramfs= " "cmdline=cmdline.txt " "overlays= "
+printf 'auto_initramfs=1\n' > "$t/auto.txt"
+expect "auto_initramfs=1: kernel8.img -> initramfs8 (#68)" "$t/auto.txt" d 0 "kernel=kernel8.img " "initramfs=initramfs8 " "auto=1 "
+printf 'kernel=kernel_2712.img\nauto_initramfs=1\n' > "$t/auto2.txt"
+expect "auto_initramfs=1: kernel_2712.img -> initramfs_2712" "$t/auto2.txt" d 0 "initramfs=initramfs_2712 " "auto=1 "
+printf 'kernel=Image\nauto_initramfs=1\n' > "$t/auto3.txt"
+expect "auto_initramfs=1: other kernel name, none" "$t/auto3.txt" d 0 "kernel=Image " "initramfs= " "auto=0 "
+printf 'auto_initramfs=1\ninitramfs my.cpio followkernel\n' > "$t/auto4.txt"
+expect "auto_initramfs=1 with an initramfs line: the line wins" "$t/auto4.txt" d 0 "initramfs=my.cpio " "auto=0 "
+printf 'auto_initramfs=0\n' > "$t/auto5.txt"
+expect "auto_initramfs=0: none" "$t/auto5.txt" d 0 "initramfs= " "auto=0 "
+expect "no auto_initramfs: none" "$t/std.txt" d 0 "initramfs=initramfs " "auto=0 "
 cat > "$t/diag.txt" <<'C'
 arm_64bit=1
 diag_period=1000
