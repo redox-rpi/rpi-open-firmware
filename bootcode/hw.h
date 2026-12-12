@@ -202,6 +202,7 @@ extern bool g_hdmi_log;
 bool hdmi_on(uint32_t rgb);
 void hdmi_fb(const struct fb_view *v); /* show it (v == NULL: background only) */
 void hdmi_status(void);
+void hdmi_plane_dump(const char *when); /* FBCHECK=1 builds (#82) */
 bool hdmi_wait_frame(uint32_t timeout_us); /* next frame started (#152) */
 
 /* bootscreen.c (HDMI=1 builds): title, progress bar and boot steps on HDMI

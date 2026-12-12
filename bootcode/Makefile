@@ -57,6 +57,10 @@ NET_NO_LRST ?= 0
 # devicetree, armstub; it costs about 0.5 s for kernel8.img, #44), and of
 # the initramfs (tests of the SD reads, #34; about 1 s per 10 MB on the VPU)
 LOAD_CRC ?= 0
+# FBCHECK=1: at the handover and at every Redox step, read back the ARM's
+# framebuffer outside the panel and the HVS plane, one serial line each
+# (#82; the lines need uart_2ndstage=1 in a release build)
+FBCHECK ?= 0
 
 # Broadcom's register headers (BSD) through upstream's glue, as system
 # headers so their style does not trip our warnings
@@ -66,7 +70,7 @@ INCLUDES := -I. -isystem $(FW_DIR) -isystem $(FW_DIR)/vc4_include
 CFLAGS := -std=c11 -Os -ffreestanding -fno-builtin -nostdlib \
 	-Wall -Wextra -Werror -Wno-multichar \
 	-D__VIDEOCORE4__ -DBUILD_ID='"$(BUILD_ID)"' -DMONITOR=$(MONITOR) \
-	-DMBOX_TRACE=$(MBOX_TRACE) -DLOAD_CRC=$(LOAD_CRC) -DNETBOOT=$(NETBOOT) -DBOOT_CONFIG='"$(CONFIG)"' $(INCLUDES)
+	-DMBOX_TRACE=$(MBOX_TRACE) -DLOAD_CRC=$(LOAD_CRC) -DFBCHECK=$(FBCHECK) -DNETBOOT=$(NETBOOT) -DBOOT_CONFIG='"$(CONFIG)"' $(INCLUDES)
 ASFLAGS := -x assembler-with-cpp -D__VIDEOCORE4__ $(INCLUDES)
 LDFLAGS := -nostdlib -nostartfiles -Wl,--build-id=none -T linker.ld
 

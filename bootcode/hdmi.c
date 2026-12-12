@@ -420,6 +420,22 @@ bool hdmi_on(uint32_t rgb) {
  * is not running. The new list goes into the slot the HVS is not reading,
  * then DISPLIST1 switches to it; the HVS takes it at the next frame.
  */
+#if FBCHECK
+/* the display list the HVS shows now, and the HVS status (#82) */
+void hdmi_plane_dump(const char *when) {
+	uint32_t slot = XHVS_DISPLIST1 & 0xfffu;
+	printf("fbcheck %s: HVS DISPCTRL %08X DISPSTAT1 %08X DISPBKGND1 %08X list %u:", when, XHVS_DISPCTRL,
+	       XHVS_DISPSTAT1, XHVS_DISPBKGND1, slot);
+	for (uint32_t i = 0; i < HVS_PLANE_WORDS + 1; i++) {
+		uint32_t w = XHVS_DLIST(slot + i);
+		printf(" %08X", w);
+		if (w == XHVS_DLIST_END)
+			break;
+	}
+	printf("\n");
+}
+#endif
+
 void hdmi_fb(const struct fb_view *v) {
 	if (!g_running && !hdmi_on(0x000000))
 		return;
