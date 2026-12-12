@@ -288,8 +288,11 @@ static uint32_t panel_pixel(uint32_t p, uint32_t depth, uint32_t order) {
 
 /*
  * Clear n bytes at bus address dst (16-byte aligned, n a multiple of 16)
- * with DMA channel 0: one control block, a 16-byte zero source that does
- * not move, 128-bit writes in bursts. The VPU's own uncached stores took
+ * with DMA channel 0: one control block, a zero source that does not
+ * move, 128-bit writes in bursts. A burst reads a whole run of source
+ * words even without SRC_INC, so the zero source covers the longest
+ * burst (16 x 16 bytes); with only 16 bytes of zeros the other words of
+ * each burst came from the memory behind it (Test 981, #82). The VPU's own uncached stores took
  * 79 ms for 1280x720x32 (Pi test 466); the DMA engine writes in bursts.
  * The block and the zero source lie in the VideoCore's memory behind the
  * panel (the bootcode itself may run from L2, which the DMA engine does
@@ -309,6 +312,7 @@ static uint32_t panel_pixel(uint32_t p, uint32_t depth, uint32_t order) {
 #define BSDMA_TI_SRC_W128 (1u << 9)
 #define BSDMA_TI_BURST(n) ((uint32_t)(n) << 12)
 #define BS_DMA_OFF 0x40000u /* behind the 200 KB panel */
+#define BS_DMA_ZERO 256u    /* bytes of zero source after the block */
 
 /* how the last handover cleared the ARM's buffer, for the serial line (#82) */
 static const char *g_clear_how = "none";
@@ -335,7 +339,7 @@ static bool dma_clear(uint32_t dst, uint32_t n) {
 		return false;
 	uint32_t blk = BS_BASE + BS_DMA_OFF;
 	volatile uint32_t *cb = (volatile uint32_t *)(ALIAS_UNCACHED | blk);
-	for (uint32_t i = 8; i < 12; i++)
+	for (uint32_t i = 8; i < 8 + BS_DMA_ZERO / 4; i++)
 		cb[i] = 0; /* the zero source, right after the 32-byte block */
 	cb[0] = BSDMA_TI_DEST_INC | BSDMA_TI_DEST_W128 | BSDMA_TI_SRC_W128 | BSDMA_TI_BURST(8);
 	cb[1] = ALIAS_UNCACHED | (blk + 32);
