@@ -281,11 +281,14 @@ static bool net_up(void) {
 		bs_fail("network: not found: ", name);
 		return false;
 	}
+	g_net_t[NT_USB] = timer_us();
 	if (g_rtl) {
+		g_net_t[NT_LAN] = g_net_t[NT_USB]; /* setup and link in one call */
 		if (!rtl8152_start(dev, 5000)) {
 			bs_fail("network: RTL8152 ", "setup or link failed");
 			return false;
 		}
+		g_net_t[NT_LINK] = timer_us();
 		memcpy(g_mac, rtl8152_mac(), 6);
 		bs_update(17, "network: RTL8152 ", rtl8152_link());
 	} else {
@@ -401,6 +404,7 @@ bool net_dhcp(void) {
 		if (!dhcp_wait(xid, 5, 2000000u, &yi))
 			continue;
 		g_ip = yi;
+		g_net_t[NT_DHCP] = timer_us();
 		printf("net: DHCP in %u ms: IP ", (timer_us() - t0) / 1000u);
 		net_print_ip(g_ip);
 		printf(", mask ");

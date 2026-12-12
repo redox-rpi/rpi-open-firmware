@@ -246,6 +246,8 @@ void lan_reset_pulse_end(void) {
 	       (GP_LEV0 >> 31) & 1);
 }
 
+uint32_t g_net_t[NT_N];
+
 bool usb_power_on(void) {
 	PM_USB = PM_PASSWORD; /* USB domain off while the image domain starts */
 	udelay(200000);
@@ -275,6 +277,7 @@ bool usb_power_on(void) {
 	lan_reset_pulse_begin();
 	expander_start();
 	lan_reset_pulse_end();
+	g_net_t[NT_POWER] = timer_us(); /* the LAN7800's PHY starts to negotiate */
 	return true;
 }
 
