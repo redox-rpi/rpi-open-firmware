@@ -24,7 +24,9 @@
 # root on partition 2 is made minimal as redox-rpi's console-image.sh
 # --minimal does (config/console-prune.txt and console-prune-minimal.txt,
 # every ELF file stripped), without the services in speed-units.txt; the
-# initramfs is the stripped initfs from console-image.sh --minimal.
+# initramfs is the stripped initfs from console-image.sh --minimal. The
+# data partition's mount (60_data) runs in the background, so the logins
+# do not wait for it (redox-rpi#1126).
 #
 # The initramfs is the initfs alone, which since redox-rpi#642 holds only
 # what mounting the root needs (about 10 MiB). The root file system is
@@ -231,6 +233,17 @@ if [ "$speed" = yes ]; then
 			rm -rf -- $pattern
 		done < <(cat "$redox/config/console-prune.txt" "$redox/config/console-prune-minimal.txt")
 		for u in $units; do rm -f "usr/lib/init.d/$u"; done
+		# The data partition mounts in the background (redox-rpi#1126):
+		# 60_data is a oneshot, so init waits for the mount, which takes
+		# seconds on a card grown to its end, while the screen login is
+		# still to come. Nothing before the login reads /scheme/data on
+		# this card (no timesync). Not sed -i: it fails on the FUSE mount.
+		data=usr/lib/init.d/60_data.service
+		if [ -f "$data" ]; then
+			grep -q '^type = "oneshot"$' "$data" || { echo "$data: no oneshot type to change" >&2; exit 1; }
+			unit=$(sed 's/^type = "oneshot"$/type = "oneshot_async"/' "$data")
+			printf '%s\n' "$unit" >"$data"
+		fi
 		find . -type f -size +4k -exec sh -c 'head -c 4 "$1" | grep -q "ELF"' sh {} \; \
 			-exec "$strip" --strip-unneeded {} \;
 	) || { fusermount -u "$mnt"; die "pruning the root failed"; }
@@ -241,7 +254,7 @@ if [ "$speed" = yes ]; then
 	dd if="$work/root.fs" of="$img" bs=512 seek="$s2" conv=notrunc status=none
 	mcopy -o -i "$fat" "$work/initfs" ::/initramfs
 	echo "root $before KiB -> $after KiB, initfs $((initfs_len >> 10)) KiB; services: $left"
-	speed_info="speed display=$display silent=$silent root=${before}KiB->${after}KiB removed: $units"
+	speed_info="speed display=$display silent=$silent root=${before}KiB->${after}KiB removed: $units; 60_data oneshot_async"
 fi
 mtype -i "$fat" ::/kernel8.img >"$work/fat/kernel8.img"
 mtype -i "$fat" ::/initramfs >"$work/fat/initramfs"
