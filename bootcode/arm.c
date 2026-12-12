@@ -24,6 +24,9 @@
 #define ARM_PERIPH_BUS 0x7e000000u
 #define ARM_C0_AARCH64 0x00000200u
 #define PM_CFG_CLR 0xfffcffffu
+#ifndef ARM_APROT /* test builds for #159 set other APROT values */
+#define ARM_APROT ARM_C0_APROTSYST
+#endif
 
 /* bridge response bits, cycled while the ARM is held, as upstream does */
 static const uint8_t bresp_tab[] = {
@@ -387,7 +390,7 @@ bool arm_start(bool aarch64) {
 	 * and their writes are dropped. Redox's rpi-firmwared talks to the
 	 * mailbox from EL0, as it does under start.elf (Pi test rows 399, 402).
 	 */
-	ARM_CONTROL0 |= 0x008 | ARM_C0_APROTSYST | ARM_C0_SIZ1G | ARM_C0_FULLPERI |
+	ARM_CONTROL0 |= 0x008 | ARM_APROT | ARM_C0_SIZ1G | ARM_C0_FULLPERI |
 	                (aarch64 ? ARM_C0_AARCH64 : 0);
 	/*
 	 * ARM_CONTROL1 PERSON stays 0, as start.elf leaves it (the ARM reads
