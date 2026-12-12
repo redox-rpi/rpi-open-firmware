@@ -299,6 +299,7 @@ static uint32_t panel_pixel(uint32_t p, uint32_t depth, uint32_t order) {
  */
 #define BSDMA_CS (*(volatile uint32_t *)0x7e007000u)
 #define BSDMA_CONBLK (*(volatile uint32_t *)0x7e007004u)
+#define BSDMA_TXFR_LEN (*(volatile uint32_t *)0x7e007014u)
 #define BSDMA_ENABLE (*(volatile uint32_t *)0x7e007ff0u)
 #define BSDMA_CS_RESET (1u << 31)
 #define BSDMA_CS_END (1u << 1)
@@ -312,6 +313,9 @@ static uint32_t panel_pixel(uint32_t p, uint32_t depth, uint32_t order) {
 /* how the last handover cleared the ARM's buffer, for the serial line (#82) */
 static const char *g_clear_how = "none";
 static uint32_t g_clear_left;
+#if FBCHECK
+static uint32_t g_dma_cs, g_dma_len, g_dma_loops; /* the channel when the wait ended */
+#endif
 
 /*
  * Words of the n bytes at dst (uncached) that are not 0, one sample per
@@ -346,13 +350,25 @@ static bool dma_clear(uint32_t dst, uint32_t n) {
 	BSDMA_CS = BSDMA_CS_END; /* clear a stale END */
 	BSDMA_CONBLK = ALIAS_UNCACHED | blk;
 	BSDMA_CS = BSDMA_CS_ACTIVE;
+	/*
+	 * Done when END is set and ACTIVE is clear: END alone may still be the
+	 * previous transfer's, and the reset below would then stop this one
+	 * part way (Test 978: 800 of 900 samples left on the 3B+, #82).
+	 */
 	bool done = false;
 	for (uint32_t i = 0; i < 4000000u; i++) {
-		if (BSDMA_CS & BSDMA_CS_END) {
+		if ((BSDMA_CS & (BSDMA_CS_END | BSDMA_CS_ACTIVE)) == BSDMA_CS_END) {
 			done = true;
+#if FBCHECK
+			g_dma_loops = i;
+#endif
 			break;
 		}
 	}
+#if FBCHECK
+	g_dma_cs = BSDMA_CS;
+	g_dma_len = BSDMA_TXFR_LEN;
+#endif
 	BSDMA_CS = BSDMA_CS_RESET;
 	BSDMA_CONBLK = 0;
 	if (!done)
@@ -497,6 +513,7 @@ void bs_handover(const struct fb_view *v) {
 	       "copy %u us, clear by %s (%u)\n",
 	       (timer_us() - g_t_up) / 1000, g_t_hdmi, g_t_draw, timer_us() - t0, g_clear_how, g_clear_left);
 #if FBCHECK
+	printf("fbcheck dma: CS %08X TXFR_LEN %08X after %u loops\n", g_dma_cs, g_dma_len, g_dma_loops);
 	if (v)
 		fbcheck(v, "handover");
 #endif
