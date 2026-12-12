@@ -425,6 +425,42 @@ static void keep_panel(const struct fb_view *v) {
 		copy_rows(v, 0, BS_H, false);
 }
 
+#if FBCHECK
+/*
+ * The ARM's buffer outside the panel should be black after keep_panel()
+ * (#82): count the non-zero words above and below the panel, one sample
+ * per 4 KB, and print the first one found, then the HVS plane.
+ */
+static void fbcheck(const struct fb_view *v, const char *when) {
+	if (v->depth != 16 && v->depth != 32) {
+		printf("fbcheck %s: %u bit, not checked\n", when, v->depth);
+		return;
+	}
+	uint32_t bpp = v->depth / 8, pitch = v->vw * bpp;
+	volatile uint8_t *base = view_base(v);
+	uint32_t py = panel_fits(v) ? (v->h - BS_H) / 2 : v->h, n = 0, left = 0, first_off = 0, first_val = 0;
+	for (uint32_t y = 0; y < v->h; y++) {
+		if (y >= py && y < py + BS_H)
+			continue;
+		volatile uint32_t *row = (volatile uint32_t *)(base + y * pitch);
+		for (uint32_t i = 0; i < v->w * bpp / 4; i += 1024 / bpp) {
+			uint32_t w = row[i];
+			n++;
+			if (w) {
+				if (!left++)
+					first_off = y * pitch + i * 4, first_val = w;
+			}
+		}
+	}
+	printf("fbcheck %s: %ux%u %u bit order %u at %08X pitch %u: %u of %u samples outside the panel not 0",
+	       when, v->w, v->h, v->depth, v->order, v->base, pitch, left, n);
+	if (left)
+		printf(", first at +%08X = %08X", first_off, first_val);
+	printf("\n");
+	hdmi_plane_dump(when);
+}
+#endif
+
 /*
  * The ARM shows its own framebuffer v now (mbox.c): stop drawing, and keep
  * the panel on the screen by copying it there. v NULL: only stop.
@@ -460,6 +496,10 @@ void bs_handover(const struct fb_view *v) {
 	printf("bootscreen: handed over to the ARM's framebuffer %u ms after it came up; HDMI start %u us, drawing %u us, "
 	       "copy %u us, clear by %s (%u)\n",
 	       (timer_us() - g_t_up) / 1000, g_t_hdmi, g_t_draw, timer_us() - t0, g_clear_how, g_clear_left);
+#if FBCHECK
+	if (v)
+		fbcheck(v, "handover");
+#endif
 }
 
 /*
@@ -507,6 +547,9 @@ uint32_t bs_redox_step(uint32_t pct, uint32_t flags, const char *s) {
 	       flags & 2 ? ", last" : "", g_pct, line, us);
 	if (g_done)
 		printf("bootscreen: Redox's last step, %u steps, drawing %u us\n", g_redox_n, g_redox_us);
+#if FBCHECK
+	fbcheck(&g_view, "step");
+#endif
 	return 1;
 }
 
