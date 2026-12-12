@@ -45,7 +45,7 @@ VC_MEM_MB ?=
 TFTP_DIR ?=
 # TFTP_PORT=n (with NETBOOT=1): the server's port, not 69 (test servers)
 TFTP_PORT ?=
-# TFTP_BLKSIZE=n, TFTP_WINDOW=n (with NETBOOT=1): other than 8192 and 1
+# TFTP_BLKSIZE=n, TFTP_WINDOW=n (with NETBOOT=1): other than 16384 and 1
 TFTP_BLKSIZE ?=
 TFTP_WINDOW ?=
 # NET_PHY_RESET=1 (with NETBOOT=1): reset the PHY and negotiate 100 Mbit

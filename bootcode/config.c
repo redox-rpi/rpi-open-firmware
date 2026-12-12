@@ -22,7 +22,8 @@
  *   diag_axi=1           ours: the sampler also reads the AXI bus counters
  *   tftp_blksize=N       ours, not Broadcom's: the TFTP block size for the
  *                        files after config.txt in a network boot, 512..65464
- *                        (#120; the build's default is 8192)
+ *                        (#120; the build's default is 16384; above
+ *                        16384 the 3B+ loses every block, Test 932)
  *   tftp_window=N        ours: the TFTP windowsize asked for, 1..64; a
  *                        server without the option sends one block per ACK
  *

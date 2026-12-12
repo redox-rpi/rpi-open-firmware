@@ -75,11 +75,14 @@ uint32_t crc32(const volatile uint8_t *p, uint32_t n) {
 static bool g_net;        /* the files come over TFTP */
 static uint32_t g_server; /* the TFTP server */
 static char g_prefix[40]; /* "1a2b3c4d/", the build's TFTP_DIR= and "/", or "" */
-/* 8 KB blocks come as 6 IP fragments: one round trip per 8 KB with a
- * lock-step server (tftpd-hpa), and the burst fits the LAN7800's 12 KB
- * receive FIFO (#120) */
+/* 16 KB blocks come as 12 IP fragments: one round trip per 16 KB with a
+ * lock-step server (tftpd-hpa). On the 3B+ (Test 932) 16384 gave 15.75
+ * MB/s against 14.35 at 8192 and saved about 440 ms of a release boot;
+ * 24576 and up lost every block (timeout after 0 bytes): the burst no
+ * longer fits the LAN7800's receive FIFO while we drain one frame per
+ * bulk transfer (#120) */
 #ifndef TFTP_BLKSIZE
-#define TFTP_BLKSIZE 8192u
+#define TFTP_BLKSIZE 16384u
 #endif
 #ifndef TFTP_WINDOW
 #define TFTP_WINDOW 1u
