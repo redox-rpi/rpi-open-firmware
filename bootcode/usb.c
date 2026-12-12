@@ -115,8 +115,10 @@ static bool core_reset(void) {
 	GRSTCTL |= GRSTCTL_CSFTRST;
 	if (!wait_clear(&GRSTCTL, GRSTCTL_CSFTRST, 100000))
 		return false;
-	udelay(100000); /* the core needs some time after reset (U-Boot: 100 ms) */
-	return true;
+	/* idle again after the reset, as Linux's dwc2_core_reset waits; the
+	 * fixed 100 ms U-Boot waits here are covered by the host mode poll
+	 * below (#156) */
+	return wait_set(&GRSTCTL, GRSTCTL_AHBIDLE, 100000);
 }
 
 static void flush_fifos(void) {
@@ -157,8 +159,9 @@ bool usb_host_start(void) {
 		return false;
 	}
 	GAHBCFG = GAHBCFG_DMA_INCR4; /* no interrupts: we poll */
-	udelay(50000); /* forced host mode takes effect after up to 25 ms */
-	if (!(GINTSTS & 1u)) {
+	/* forced host mode takes effect after up to 25 ms; poll for it, as
+	 * Linux's dwc2_wait_for_mode does, instead of a fixed 50 ms (#156) */
+	if (!wait_set(&GINTSTS, 1u, 150000)) {
 		printf("err usb: core not in host mode (GINTSTS %08X)\n", GINTSTS);
 		return false;
 	}
@@ -202,7 +205,7 @@ bool usb_host_start(void) {
 	HPRT0 = p | HPRT0_RST;
 	udelay(50000);
 	HPRT0 = p & ~HPRT0_RST;
-	udelay(20000);
+	udelay(10000); /* USB 2.0 reset recovery TRSTRCY: 10 ms (#156) */
 	if (!(HPRT0 & HPRT0_ENA)) {
 		printf("err usb: root port not enabled after reset (HPRT0 %08X)\n", HPRT0);
 		return false;
@@ -511,7 +514,7 @@ int usb_hub_scan(const struct usb_dev *hub, uint8_t *next, struct usb_dev *found
 		int r2;
 		while ((r2 = port_status(hub, (uint16_t)p, &st)) >= 0 && !(st & PORT_CONNECTION) &&
 		       timer_us() - t_good < 1000000u)
-			udelay(10000);
+			udelay(1000); /* 1 ms steps: the LAN7800 connects about 260 ms in (#156) */
 		if (r2 < 0 || !(st & PORT_CONNECTION)) {
 			printf("usb: hub %u port %u: empty (status %08X)\n", hub->ep0.addr, p, st);
 			continue;
@@ -522,7 +525,7 @@ int usb_hub_scan(const struct usb_dev *hub, uint8_t *next, struct usb_dev *found
 		port_feature(hub, true, FEAT_PORT_RESET, (uint16_t)p);
 		uint32_t t0 = timer_us();
 		do {
-			udelay(10000);
+			udelay(1000); /* the hub ends the port reset after 10-20 ms (#156) */
 			if (port_status(hub, (uint16_t)p, &st) < 0)
 				break;
 		} while ((st & PORT_RESET) && timer_us() - t0 < 500000u);
