@@ -422,6 +422,25 @@ static bool add_psci(struct dt *t) {
 	if (p < 0 || !dt_setprop(t, p, "compatible", compat, sizeof compat) || !dt_setprop_str(t, p, "method", "smc"))
 		return false;
 	printf("boot64: the armstub answers PSCI, /psci added (method smc)\n");
+	/*
+	 * "CPON" at 0x108: the stub also answers CPU_ON (rof #161), so the
+	 * kernel starts cores 1-3 through PSCI, not the spin table.
+	 */
+	const volatile uint8_t *c = (const volatile uint8_t *)(B64_STUB + 0x108);
+	if (c[0] != 'C' || c[1] != 'P' || c[2] != 'O' || c[3] != 'N')
+		return true;
+	static const char *const cpu[] = {"cpu@0", "cpu@1", "cpu@2", "cpu@3"};
+	int32_t cpus = dt_path(t, "/cpus");
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < 4; i++) {
+		int32_t node = dt_subnode(t, cpus, cpu[i]);
+		if (node < 0)
+			continue;
+		if (!dt_setprop_str(t, node, "enable-method", "psci"))
+			return false;
+		n++;
+	}
+	printf("boot64: the armstub answers CPU_ON, enable-method psci on %u cores\n", n);
 	return true;
 }
 
