@@ -130,6 +130,7 @@ struct boot_cfg {
 	uint32_t temp_limit; /* temp_limit= in C, 0 = not set (#108) */
 	bool uart_2ndstage;  /* uart_2ndstage=1: the firmware's boot log on serial (#86) */
 	uint32_t tftp_blksize, tftp_window; /* tftp_blksize=, tftp_window= (#120), 0 = the build's */
+	bool initramfs_auto; /* initramfs from auto_initramfs=1 (#68): a missing file is no error */
 };
 void cfg_defaults(struct boot_cfg *c);
 void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board_type, uint32_t lev0, uint32_t lev1);

@@ -295,7 +295,7 @@ static bool apply_overlays(struct dt *t, const struct boot_cfg *c) {
  * (our cards before #48). Nothing to do when there is none (U-Boot boots).
  * Loaded after the devicetree; /chosen gets its place. False on an error.
  */
-static bool load_initrd(struct dt *t, const char *name) {
+static bool load_initrd(struct dt *t, const char *name, bool optional) {
 	bool any = !name[0];
 	if (any)
 		name = "initramfs";
@@ -311,6 +311,10 @@ static bool load_initrd(struct dt *t, const char *name) {
 #if NETBOOT
 	g_tftp_progress = 0;
 #endif
+	if (optional && n == -2) {
+		printf("boot64: auto_initramfs: no %s, none loaded\n", name);
+		return true;
+	}
 	if (any) {
 		if (n == -2)
 			return true;
@@ -527,7 +531,7 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 			struct dt t;
 			if (!dt_open(&t, (uint8_t *)B64_DTB, (uint32_t)n, B64_DTB_ROOM) ||
 			    (overlays && !apply_overlays(&t, &cfg)) || !dt_set_memory(&t, 0, B64_MEM_SIZE) ||
-			    !set_bootargs(&t, cfg.cmdline) || (!dtb_in_mem && !load_initrd(&t, cfg.initramfs)) ||
+			    !set_bootargs(&t, cfg.cmdline) || (!dtb_in_mem && !load_initrd(&t, cfg.initramfs, cfg.initramfs_auto)) ||
 			    !add_psci(&t) || !add_diag_ring(&t)) {
 				fail("devicetree: see the serial line", 0);
 				return false;
