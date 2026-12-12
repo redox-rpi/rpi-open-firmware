@@ -322,11 +322,19 @@ static uint32_t g_dma_cs, g_dma_len, g_dma_loops; /* the channel when the wait e
  * 4 KB and the last word. The DMA clear was only checked at its first and
  * last word, and on the Zero 2 W the screen kept old memory (#82).
  */
+#if FBCHECK
+static uint32_t g_nc_first, g_nc_at;
+#endif
 static uint32_t not_cleared(uint32_t dst, uint32_t n) {
 	volatile uint32_t *d = (volatile uint32_t *)(ALIAS_UNCACHED | (dst & 0x3fffffffu));
 	uint32_t left = d[n / 4 - 1] != 0;
-	for (uint32_t i = 0; i < n / 4; i += 1024)
+	for (uint32_t i = 0; i < n / 4; i += 1024) {
+#if FBCHECK
+		if (d[i] && !left)
+			g_nc_first = d[i], g_nc_at = i * 4;
+#endif
 		left += d[i] != 0;
+	}
 	return left;
 }
 
@@ -377,6 +385,57 @@ static bool dma_clear(uint32_t dst, uint32_t n) {
 	g_clear_left = not_cleared(dst, n);
 	return g_clear_left == 0;
 }
+
+#if FBCHECK
+/*
+ * Probe the DMA clear on a scratch area (#82): 64 KB at BS_BASE + 1 MB,
+ * between the panel and the ARM's buffer, filled with A5A5A5A5 by the VPU
+ * (uncached), then cleared by DMA channel 0 with the destination in each
+ * bus alias and 128- or 32-bit writes. One line per variant: the words
+ * (one per 64 bytes) still not 0, and the first such value. Also the
+ * source word the DMA reads.
+ */
+static void dma_probe(void) {
+	const uint32_t scr = BS_BASE + 0x100000u, n = 0x10000u;
+	static const uint32_t alias[] = {0xc0000000u, 0x40000000u, 0x80000000u, 0x00000000u};
+	volatile uint32_t *u = (volatile uint32_t *)(ALIAS_UNCACHED | scr);
+	uint32_t blk = BS_BASE + BS_DMA_OFF;
+	volatile uint32_t *cb = (volatile uint32_t *)(ALIAS_UNCACHED | blk);
+	for (uint32_t w = 0; w < 2; w++) {
+		for (uint32_t a = 0; a < 4; a++) {
+			for (uint32_t i = 0; i < n / 4; i++)
+				u[i] = 0xa5a5a5a5u;
+			for (uint32_t i = 8; i < 12; i++)
+				cb[i] = 0;
+			cb[0] = BSDMA_TI_DEST_INC | (w ? 0 : BSDMA_TI_DEST_W128 | BSDMA_TI_SRC_W128) | BSDMA_TI_BURST(w ? 0 : 8);
+			cb[1] = ALIAS_UNCACHED | (blk + 32);
+			cb[2] = alias[a] | scr;
+			cb[3] = n;
+			cb[4] = cb[5] = cb[6] = cb[7] = 0;
+			BSDMA_ENABLE |= 1u;
+			BSDMA_CS = BSDMA_CS_RESET;
+			BSDMA_CS = BSDMA_CS_END;
+			BSDMA_CONBLK = ALIAS_UNCACHED | blk;
+			BSDMA_CS = BSDMA_CS_ACTIVE;
+			uint32_t i = 0;
+			while (i < 4000000u && (BSDMA_CS & (BSDMA_CS_END | BSDMA_CS_ACTIVE)) != BSDMA_CS_END)
+				i++;
+			uint32_t cs = BSDMA_CS, len = BSDMA_TXFR_LEN;
+			BSDMA_CS = BSDMA_CS_RESET;
+			BSDMA_CONBLK = 0;
+			uint32_t left = 0, first = 0, at = 0;
+			for (uint32_t k = 0; k < n / 4; k += 16)
+				if (u[k] && !left++)
+					first = u[k], at = k * 4;
+			printf("fbcheck dmaprobe: dst %08X %u bit: CS %08X len %08X loops %u, %u of %u not 0", alias[a] | scr,
+			       w ? 32 : 128, cs, len, i, left, n / 64);
+			if (left)
+				printf(", first +%X = %08X", at, first);
+			printf(", source %08X\n", cb[8]);
+		}
+	}
+}
+#endif
 
 /* the first shown pixel of v, uncached */
 static volatile uint8_t *view_base(const struct fb_view *v) {
@@ -501,6 +560,9 @@ void bs_handover(const struct fb_view *v) {
 	}
 	g_on = false;
 	g_base_pct = g_pct;
+#if FBCHECK
+	dma_probe();
+#endif
 	uint32_t t0 = timer_us();
 	if (v) {
 		keep_panel(v);
@@ -513,7 +575,8 @@ void bs_handover(const struct fb_view *v) {
 	       "copy %u us, clear by %s (%u)\n",
 	       (timer_us() - g_t_up) / 1000, g_t_hdmi, g_t_draw, timer_us() - t0, g_clear_how, g_clear_left);
 #if FBCHECK
-	printf("fbcheck dma: CS %08X TXFR_LEN %08X after %u loops\n", g_dma_cs, g_dma_len, g_dma_loops);
+	printf("fbcheck dma: CS %08X TXFR_LEN %08X after %u loops, first left +%X = %08X\n", g_dma_cs, g_dma_len,
+	       g_dma_loops, g_nc_at, g_nc_first);
 	if (v)
 		fbcheck(v, "handover");
 #endif
