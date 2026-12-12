@@ -75,11 +75,14 @@ uint32_t crc32(const volatile uint8_t *p, uint32_t n) {
 static bool g_net;        /* the files come over TFTP */
 static uint32_t g_server; /* the TFTP server */
 static char g_prefix[40]; /* "1a2b3c4d/", the build's TFTP_DIR= and "/", or "" */
-/* 8 KB blocks come as 6 IP fragments: one round trip per 8 KB with a
- * lock-step server (tftpd-hpa), and the burst fits the LAN7800's 12 KB
- * receive FIFO (#120) */
+/* 16 KB blocks come as 12 IP fragments: one round trip per 16 KB with a
+ * lock-step server (tftpd-hpa). On the 3B+ (Test 932) 16384 gave 15.75
+ * MB/s against 14.35 at 8192 and saved about 440 ms of a release boot;
+ * 24576 and up lost every block (timeout after 0 bytes): the burst no
+ * longer fits the LAN7800's receive FIFO while we drain one frame per
+ * bulk transfer (#120) */
 #ifndef TFTP_BLKSIZE
-#define TFTP_BLKSIZE 8192u
+#define TFTP_BLKSIZE 16384u
 #endif
 #ifndef TFTP_WINDOW
 #define TFTP_WINDOW 1u
@@ -87,6 +90,9 @@ static char g_prefix[40]; /* "1a2b3c4d/", the build's TFTP_DIR= and "/", or "" *
 #ifndef TFTP_PORT
 #define TFTP_PORT 69u
 #endif
+/* tftp_blksize= and tftp_window= in config.txt change them for the
+ * files after config.txt (#120) */
+static uint32_t g_tftp_blk = TFTP_BLKSIZE, g_tftp_win = TFTP_WINDOW;
 
 static bool net_start(void) {
 	bs_step(15, "network boot: ", "USB and Ethernet");
@@ -156,12 +162,12 @@ static int32_t src_load(const char *name, uint32_t addr, uint32_t max) {
 		for (const char *q = name; *q && k < sizeof path - 1; q++)
 			path[k++] = *q;
 		path[k] = 0;
-		int n = net_tftp(g_server, TFTP_PORT, path, (uint8_t *)addr, max, TFTP_BLKSIZE, TFTP_WINDOW);
-		if (n == -1 && TFTP_BLKSIZE > 1468u) {
+		int n = net_tftp(g_server, TFTP_PORT, path, (uint8_t *)addr, max, g_tftp_blk, g_tftp_win);
+		if (n == -1 && g_tftp_blk > 1468u) {
 			/* big blocks come as bursts of IP fragments; if the chip or
 			 * the path loses them, one block per frame still works */
-			printf("boot64: %s failed with %u-byte blocks, again with 1468\n", path, TFTP_BLKSIZE);
-			n = net_tftp(g_server, TFTP_PORT, path, (uint8_t *)addr, max, 1468u, TFTP_WINDOW);
+			printf("boot64: %s failed with %u-byte blocks, again with 1468\n", path, g_tftp_blk);
+			n = net_tftp(g_server, TFTP_PORT, path, (uint8_t *)addr, max, 1468u, g_tftp_win);
 		}
 		return n;
 	}
@@ -483,6 +489,15 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 #endif
 	static struct boot_cfg cfg;
 	read_config(&cfg);
+#if NETBOOT
+	if (g_net && (cfg.tftp_blksize || cfg.tftp_window)) {
+		if (cfg.tftp_blksize)
+			g_tftp_blk = cfg.tftp_blksize;
+		if (cfg.tftp_window)
+			g_tftp_win = cfg.tftp_window;
+		printf("boot64: TFTP blksize %u, window %u (config.txt)\n", g_tftp_blk, g_tftp_win);
+	}
+#endif
 	if (!kernel)
 		kernel = cfg.kernel;
 	if (!load_armstub(&cfg))
