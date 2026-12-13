@@ -288,8 +288,11 @@ static uint32_t panel_pixel(uint32_t p, uint32_t depth, uint32_t order) {
 
 /*
  * Clear n bytes at bus address dst (16-byte aligned, n a multiple of 16)
- * with DMA channel 0: one control block, a 16-byte zero source that does
- * not move, 128-bit writes in bursts. The VPU's own uncached stores took
+ * with DMA channel 0: one control block, a zero source that does not
+ * move, 128-bit writes in bursts. A burst reads a whole run of source
+ * words even without SRC_INC, so the zero source covers the longest
+ * burst (16 x 16 bytes); with only 16 bytes of zeros the other words of
+ * each burst came from the memory behind it (Test 981, #82). The VPU's own uncached stores took
  * 79 ms for 1280x720x32 (Pi test 466); the DMA engine writes in bursts.
  * The block and the zero source lie in the VideoCore's memory behind the
  * panel (the bootcode itself may run from L2, which the DMA engine does
@@ -299,6 +302,7 @@ static uint32_t panel_pixel(uint32_t p, uint32_t depth, uint32_t order) {
  */
 #define BSDMA_CS (*(volatile uint32_t *)0x7e007000u)
 #define BSDMA_CONBLK (*(volatile uint32_t *)0x7e007004u)
+#define BSDMA_TXFR_LEN (*(volatile uint32_t *)0x7e007014u)
 #define BSDMA_ENABLE (*(volatile uint32_t *)0x7e007ff0u)
 #define BSDMA_CS_RESET (1u << 31)
 #define BSDMA_CS_END (1u << 1)
@@ -308,10 +312,14 @@ static uint32_t panel_pixel(uint32_t p, uint32_t depth, uint32_t order) {
 #define BSDMA_TI_SRC_W128 (1u << 9)
 #define BSDMA_TI_BURST(n) ((uint32_t)(n) << 12)
 #define BS_DMA_OFF 0x40000u /* behind the 200 KB panel */
+#define BS_DMA_ZERO 256u    /* bytes of zero source after the block */
 
 /* how the last handover cleared the ARM's buffer, for the serial line (#82) */
 static const char *g_clear_how = "none";
 static uint32_t g_clear_left;
+#if FBCHECK
+static uint32_t g_dma_cs, g_dma_len, g_dma_loops; /* the channel when the wait ended */
+#endif
 
 /*
  * Words of the n bytes at dst (uncached) that are not 0, one sample per
@@ -331,7 +339,7 @@ static bool dma_clear(uint32_t dst, uint32_t n) {
 		return false;
 	uint32_t blk = BS_BASE + BS_DMA_OFF;
 	volatile uint32_t *cb = (volatile uint32_t *)(ALIAS_UNCACHED | blk);
-	for (uint32_t i = 8; i < 12; i++)
+	for (uint32_t i = 8; i < 8 + BS_DMA_ZERO / 4; i++)
 		cb[i] = 0; /* the zero source, right after the 32-byte block */
 	cb[0] = BSDMA_TI_DEST_INC | BSDMA_TI_DEST_W128 | BSDMA_TI_SRC_W128 | BSDMA_TI_BURST(8);
 	cb[1] = ALIAS_UNCACHED | (blk + 32);
@@ -346,13 +354,25 @@ static bool dma_clear(uint32_t dst, uint32_t n) {
 	BSDMA_CS = BSDMA_CS_END; /* clear a stale END */
 	BSDMA_CONBLK = ALIAS_UNCACHED | blk;
 	BSDMA_CS = BSDMA_CS_ACTIVE;
+	/*
+	 * Done when END is set and ACTIVE is clear: END alone may still be the
+	 * previous transfer's, and the reset below would then stop this one
+	 * part way (Test 978: 800 of 900 samples left on the 3B+, #82).
+	 */
 	bool done = false;
 	for (uint32_t i = 0; i < 4000000u; i++) {
-		if (BSDMA_CS & BSDMA_CS_END) {
+		if ((BSDMA_CS & (BSDMA_CS_END | BSDMA_CS_ACTIVE)) == BSDMA_CS_END) {
 			done = true;
+#if FBCHECK
+			g_dma_loops = i;
+#endif
 			break;
 		}
 	}
+#if FBCHECK
+	g_dma_cs = BSDMA_CS;
+	g_dma_len = BSDMA_TXFR_LEN;
+#endif
 	BSDMA_CS = BSDMA_CS_RESET;
 	BSDMA_CONBLK = 0;
 	if (!done)
@@ -425,6 +445,42 @@ static void keep_panel(const struct fb_view *v) {
 		copy_rows(v, 0, BS_H, false);
 }
 
+#if FBCHECK
+/*
+ * The ARM's buffer outside the panel should be black after keep_panel()
+ * (#82): count the non-zero words above and below the panel, one sample
+ * per 4 KB, and print the first one found, then the HVS plane.
+ */
+static void fbcheck(const struct fb_view *v, const char *when) {
+	if (v->depth != 16 && v->depth != 32) {
+		printf("fbcheck %s: %u bit, not checked\n", when, v->depth);
+		return;
+	}
+	uint32_t bpp = v->depth / 8, pitch = v->vw * bpp;
+	volatile uint8_t *base = view_base(v);
+	uint32_t py = panel_fits(v) ? (v->h - BS_H) / 2 : v->h, n = 0, left = 0, first_off = 0, first_val = 0;
+	for (uint32_t y = 0; y < v->h; y++) {
+		if (y >= py && y < py + BS_H)
+			continue;
+		volatile uint32_t *row = (volatile uint32_t *)(base + y * pitch);
+		for (uint32_t i = 0; i < v->w * bpp / 4; i += 1024 / bpp) {
+			uint32_t w = row[i];
+			n++;
+			if (w) {
+				if (!left++)
+					first_off = y * pitch + i * 4, first_val = w;
+			}
+		}
+	}
+	printf("fbcheck %s: %ux%u %u bit order %u at %08X pitch %u: %u of %u samples outside the panel not 0",
+	       when, v->w, v->h, v->depth, v->order, v->base, pitch, left, n);
+	if (left)
+		printf(", first at +%08X = %08X", first_off, first_val);
+	printf("\n");
+	hdmi_plane_dump(when);
+}
+#endif
+
 /*
  * The ARM shows its own framebuffer v now (mbox.c): stop drawing, and keep
  * the panel on the screen by copying it there. v NULL: only stop.
@@ -460,6 +516,11 @@ void bs_handover(const struct fb_view *v) {
 	printf("bootscreen: handed over to the ARM's framebuffer %u ms after it came up; HDMI start %u us, drawing %u us, "
 	       "copy %u us, clear by %s (%u)\n",
 	       (timer_us() - g_t_up) / 1000, g_t_hdmi, g_t_draw, timer_us() - t0, g_clear_how, g_clear_left);
+#if FBCHECK
+	printf("fbcheck dma: CS %08X TXFR_LEN %08X after %u loops\n", g_dma_cs, g_dma_len, g_dma_loops);
+	if (v)
+		fbcheck(v, "handover");
+#endif
 }
 
 /*
@@ -507,6 +568,9 @@ uint32_t bs_redox_step(uint32_t pct, uint32_t flags, const char *s) {
 	       flags & 2 ? ", last" : "", g_pct, line, us);
 	if (g_done)
 		printf("bootscreen: Redox's last step, %u steps, drawing %u us\n", g_redox_n, g_redox_us);
+#if FBCHECK
+	fbcheck(&g_view, "step");
+#endif
 	return 1;
 }
 

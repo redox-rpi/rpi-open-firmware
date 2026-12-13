@@ -130,6 +130,7 @@ struct boot_cfg {
 	uint32_t arm_freq;    /* arm_freq=MHZ: top ARM clock, 0 = default */
 	uint32_t temp_limit; /* temp_limit= in C, 0 = not set (#108) */
 	bool uart_2ndstage;  /* uart_2ndstage=1: the firmware's boot log on serial (#86) */
+	uint32_t tftp_blksize, tftp_window; /* tftp_blksize=, tftp_window= (#120), 0 = the build's */
 };
 void cfg_defaults(struct boot_cfg *c);
 void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board_type, uint32_t lev0, uint32_t lev1);
@@ -174,6 +175,10 @@ bool mbox_fb_test(uint32_t w, uint32_t h, uint32_t depth, uint32_t order, uint32
 
 /* power.c (monitor builds): image and USB power domains, USB PHY */
 bool usb_power_on(void);
+/* network boot steps (#156): timer_us() at the end of each, set where it
+ * ends (power.c, net.c, lan78xx.c), printed by boot64 at "network up" */
+enum { NT_START, NT_POWER, NT_USB, NT_LAN, NT_LINK, NT_DHCP, NT_N };
+extern uint32_t g_net_t[NT_N];
 /* power.c: V3D powered and its performance counters (rof #66, monitor) */
 bool v3d_power_on(void);
 uint32_t v3d_khz(void);
@@ -202,6 +207,7 @@ extern bool g_hdmi_log;
 bool hdmi_on(uint32_t rgb);
 void hdmi_fb(const struct fb_view *v); /* show it (v == NULL: background only) */
 void hdmi_status(void);
+void hdmi_plane_dump(const char *when); /* FBCHECK=1 builds (#82) */
 bool hdmi_wait_frame(uint32_t timeout_us); /* next frame started (#152) */
 
 /* bootscreen.c (HDMI=1 builds): title, progress bar and boot steps on HDMI
