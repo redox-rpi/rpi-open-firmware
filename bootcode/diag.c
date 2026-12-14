@@ -18,8 +18,10 @@
  *     (channel 1, with its frame count), pixel valve 2 STAT and HDMI
  *     frame count (both 0 while the HDMI core is off), thermal sensor
  *     status (raw), ARM clock word (bits 31:30 the ARM channel divider,
- *     29:20 PLLB ndiv, 19:0 frac),
- *     marker as it was at this sample
+ *     29:0 the PLLB feedback NDIV.FRAC with the x2 prescaler applied:
+ *     armclk.h, #150),
+ *     marker as it was at this sample. Version 2 records had the clock
+ *     word as ndiv in 29:20 and frac in 19:0, without the prescaler.
  *
  * The devicetree's /chosen redox-rpi,diag-ring = <ARM address, bytes>
  * names the ring (boot64.c), so a reader (redox-rpi tools/diagread, Redox
@@ -53,7 +55,7 @@
 #define D_TS_STAT R(0x7e212004)
 
 #define DIAG_MAGIC 0x47414944u /* "DIAG" little-endian */
-#define DIAG_VERSION 2u
+#define DIAG_VERSION 3u /* 3: clock word with the prescaler (#150); 2: AXI words */
 #define DIAG_HDR_WORDS 16u
 #define DIAG_REC_WORDS 8u
 #define DIAG_REC_WORDS_AXI 32u
@@ -192,8 +194,8 @@ void diag_poll(void) {
 	r[3] = hd ? D_PV2_STAT : 0;       /* 0: HDMI off */
 	r[4] = hd ? D_HD_FRAME_COUNT : 0;
 	r[5] = D_TS_STAT;
-	/* ARM channel divider (1 or 2, arm.c) in bits 31:30, PLLB ndiv, frac */
-	r[6] = (A2W_PLLB_ARM & 3u) << 30 | (A2W_PLLB_CTRL & 0x3ffu) << 20 | (A2W_PLLB_FRAC & 0xfffffu);
+	/* ARM channel divider in bits 31:30, the PLLB feedback with the prescaler below (#150) */
+	r[6] = arm_clock_word_now();
 	r[7] = marker;
 	if (g_diag_axi) {
 		for (uint32_t w = 0; w < 6; w++) {
