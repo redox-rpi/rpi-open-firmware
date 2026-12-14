@@ -5,7 +5,7 @@
  * Register access over vendor control requests, chip reset, MAC address,
  * PHY autonegotiation and link, and frames over the bulk endpoints. The
  * chip packs several received frames into one bulk IN transfer (HW_CFG MEF,
- * BURST_CAP), as Linux's driver has it; lan78xx_recv_ref() hands them out
+ * USB_CFG0 BCE, BURST_CAP 16 KB), as Linux's driver has it; lan78xx_recv_ref() hands them out
  * one by one. U-Boot reads one frame per transfer (BURST_CAP 0): that drains
  * the receive FIFO too slowly for TFTP blocks above 16 KB (rof #120, Test
  * 932). LAN78XX_BURST=0 builds the old one-frame path.
@@ -34,6 +34,7 @@ void *memcpy(void *dst, const void *src, size_t n); /* libc.c */
 #define PMT_CTL_PHY_RST (1u << 4)
 #define USB_CFG0 0x080
 #define USB_CFG0_BIR (1u << 6)
+#define USB_CFG0_BCE (1u << 5) /* the chip keeps a burst to BURST_CAP */
 #define BURST_CAP 0x090
 #define BULK_IN_DLY 0x094
 #define RFE_CTL 0x0b0
@@ -90,10 +91,11 @@ void *memcpy(void *dst, const void *src, size_t n); /* libc.c */
 #ifndef LAN78XX_BURST
 #define LAN78XX_BURST 1
 #endif
-/* BURST_CAP x 512 bytes: the chip ends a burst after the frame that
- * crosses it, so one bulk IN read asks for more (Test 1055: a read of
- * exactly the cap cut the last frame of every multi-fragment block). */
-#define RX_BURST (MAX_FIFO)
+/* BURST_CAP x 512 bytes, 16 KB as Linux has it on a high-speed link; it
+ * only holds with USB_CFG0 BCE set (Test 1056: without it a burst filled
+ * the whole 32 KB read and its last frame was cut). The read asks for
+ * twice the cap, so a burst always ends with its short packet. */
+#define RX_BURST 16384u
 #define RX_READ 32768u
 
 static struct usb_ep g_ep0, g_in, g_out;
@@ -220,6 +222,8 @@ bool lan78xx_start(const struct usb_dev *dev, uint32_t link_ms, uint32_t flags) 
 	reg_write(BURST_CAP, RX_BURST / 512u);
 	reg_read(HW_CFG, &v);
 	reg_write(HW_CFG, v | HW_CFG_MEF);
+	reg_read(USB_CFG0, &v);
+	reg_write(USB_CFG0, v | USB_CFG0_BCE);
 #else
 	reg_write(BURST_CAP, 0);
 #endif
