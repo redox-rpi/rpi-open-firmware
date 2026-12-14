@@ -164,11 +164,21 @@ static void arm_clock(void) {
  * The channel is held while PLLB relocks, so the cores just stop for a
  * moment (the generic timer runs from the crystal). If PLLB does not
  * lock, the old setting goes back before the hold is released. A request
- * for the rate in use changes nothing and does not hold the channel. There is no PMIC voltage
- * control yet, so the top rate is capped (arm_max_mhz, monitor "armmax").
+ * for the rate in use changes nothing and does not hold the channel. The
+ * top rate is capped (arm_max_mhz, monitor "armmax").
+ *
+ * On the Zero 2 W (arm_core_dvs, rof #139) the core voltage follows the
+ * clock as Broadcom's firmware does it: up before the clock goes up, down
+ * after it went down. The 3B+ has no core voltage control yet (#72).
  */
 #define ARM_MIN_MHZ 600u
 uint32_t arm_max_mhz = 1200;
+bool arm_core_dvs;
+
+/* Broadcom's core voltage on the Zero 2 W: 1.25 V up to 875 MHz, 1.25625 V above */
+uint32_t arm_core_code(uint32_t mhz) {
+	return mhz > 875u ? 0x69u : 0x68u;
+}
 /*
  * The clock the ARM starts at (rof #44): boot64 sets it to the top rate,
  * so the kernel and the services before rpi-firmwared run at full speed
@@ -278,6 +288,12 @@ uint32_t arm_set_mhz(uint32_t mhz) {
 	if (g_pllb_up && ndiv == g_arm_ndiv && frac == g_arm_frac && pre == g_arm_pre &&
 	    div == g_arm_div)
 		return arm_khz(); /* the rate in use: no hold */
+	uint32_t code = arm_core_code(mhz);
+	if (arm_core_dvs && code > ncp_code() && !ncp_core_set(code)) {
+		printf("err arm: clock %u MHz not set, core voltage not raised, stays %u kHz\n", mhz,
+		       arm_khz());
+		return arm_khz();
+	}
 
 	CM_PLLB = CM_PASSWORD | CM_PLLB_HOLDARM_SET;
 	udelay(1);
@@ -308,6 +324,8 @@ uint32_t arm_set_mhz(uint32_t mhz) {
 			old_us = pllb_lock_wait(false);
 	}
 	CM_PLLB = CM_PASSWORD;
+	if (arm_core_dvs && locked && code < ncp_code())
+		ncp_core_set(code); /* on failure the higher voltage stays, which is safe */
 	g_lock_us = lock_us;
 	g_lock_changed = changed;
 	if (g_arm_quiet && locked)
