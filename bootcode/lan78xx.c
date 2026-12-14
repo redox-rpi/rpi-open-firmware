@@ -3,8 +3,12 @@
  * for network boot (rof #122 N7).
  *
  * Register access over vendor control requests, chip reset, MAC address,
- * PHY autonegotiation and link, and frames over the bulk endpoints. One
- * frame per bulk transfer for now (BURST_CAP 0), as U-Boot does.
+ * PHY autonegotiation and link, and frames over the bulk endpoints. The
+ * chip packs several received frames into one bulk IN transfer (HW_CFG MEF,
+ * BURST_CAP), as Linux's driver has it; lan78xx_recv_ref() hands them out
+ * one by one. U-Boot reads one frame per transfer (BURST_CAP 0): that drains
+ * the receive FIFO too slowly for TFTP blocks above 16 KB (rof #120, Test
+ * 932). LAN78XX_BURST=0 builds the old one-frame path.
  *
  * Ported in trimmed form from U-Boot drivers/usb/eth/lan78xx.c and lan7x.c
  * (GPL-2.0+). The 3B+ has no EEPROM for the LAN7800; its MAC address is
@@ -24,6 +28,7 @@ void *memcpy(void *dst, const void *src, size_t n); /* libc.c */
 #define INT_STS 0x00c
 #define HW_CFG 0x010
 #define HW_CFG_LRST (1u << 1)
+#define HW_CFG_MEF (1u << 4) /* multiple Ethernet frames per USB transfer */
 #define PMT_CTL 0x014
 #define PMT_CTL_READY (1u << 7)
 #define PMT_CTL_PHY_RST (1u << 4)
@@ -39,6 +44,7 @@ void *memcpy(void *dst, const void *src, size_t n); /* libc.c */
 #define FCT_RX_FIFO_END 0x0c8
 #define FCT_TX_FIFO_END 0x0cc
 #define FCT_EN (1u << 31)
+#define FCT_FLOW 0x0d0
 #define MAC_CR 0x100
 #define MAC_CR_AUTO (1u << 13 | 1u << 12 | 1u << 11) /* ADP, auto duplex, auto speed */
 #define MAC_RX 0x104
@@ -47,6 +53,7 @@ void *memcpy(void *dst, const void *src, size_t n); /* libc.c */
 #define MAC_TX 0x108
 #define MAC_TX_TXEN (1u << 0)
 #define FLOW 0x10c
+#define FLOW_TX_FCEN (1u << 30) /* send PAUSE frames when the receive FIFO fills */
 #define RX_ADDRH 0x118
 #define RX_ADDRL 0x11c
 #define MII_ACC 0x120
@@ -74,10 +81,26 @@ void *memcpy(void *dst, const void *src, size_t n); /* libc.c */
 #define RX_HDR 10u /* rx_cmd_a, rx_cmd_b, rx_cmd_c */
 #define MAX_FIFO (12u * 1024u)
 #define FRAME_MAX 1518u
+/* LAN78XX_FLOW=1: the chip sends PAUSE frames when its receive FIFO holds
+ * 8.5 KB and stops at 1 KB (Linux lan78xx_update_flowcontrol, high speed),
+ * so the switch holds a burst back instead of the FIFO dropping its end. */
+#ifndef LAN78XX_FLOW
+#define LAN78XX_FLOW 0
+#endif
+#ifndef LAN78XX_BURST
+#define LAN78XX_BURST 1
+#endif
+/* one bulk IN read: at most BURST_CAP x 512 bytes of frames. The read asks
+ * for exactly that much, so a full burst ends the transfer by its length
+ * and a shorter one by its short packet. */
+#define RX_BURST (MAX_FIFO)
 
 static struct usb_ep g_ep0, g_in, g_out;
 static uint32_t g_tog_in, g_tog_out;
 static uint8_t g_mac[6];
+static uint32_t g_rx_len, g_rx_off; /* the burst in usb_dma_in(), and where the next frame starts */
+static uint32_t g_rx_bursts, g_rx_frames, g_rx_bad, g_rx_part;
+void lan78xx_rx_stats(void);
 
 static int reg_write(uint32_t reg, uint32_t val) {
 	uint8_t b[4] = {(uint8_t)val, (uint8_t)(val >> 8), (uint8_t)(val >> 16), (uint8_t)(val >> 24)};
@@ -139,6 +162,7 @@ const uint8_t *lan78xx_mac(void) {
  */
 /* a lite reset before the handover: the chip as after power-on (MAC, PHY, FIFOs) */
 void lan78xx_stop(void) {
+	lan78xx_rx_stats();
 	if (reg_write(HW_CFG, HW_CFG_LRST) == 0)
 		reg_wait(HW_CFG, HW_CFG_LRST, false, 1000);
 }
@@ -189,12 +213,25 @@ bool lan78xx_start(const struct usb_dev *dev, uint32_t link_ms, uint32_t flags) 
 	       id >> 16, id & 0xffffu, g_in.ep, g_out.ep, g_in.mps, mac[0], mac[1], mac[2], mac[3],
 	       mac[4], mac[5]);
 
+	g_rx_len = g_rx_off = 0;
+	g_rx_bursts = g_rx_frames = g_rx_bad = g_rx_part = 0;
+#if LAN78XX_BURST
+	reg_write(BURST_CAP, RX_BURST / 512u);
+	reg_read(HW_CFG, &v);
+	reg_write(HW_CFG, v | HW_CFG_MEF);
+#else
 	reg_write(BURST_CAP, 0);
+#endif
 	reg_write(BULK_IN_DLY, 0x800);
 	reg_write(INT_STS, 0xffffffffu);
 	reg_write(FCT_RX_FIFO_END, (MAX_FIFO - 512u) / 512u);
 	reg_write(FCT_TX_FIFO_END, (MAX_FIFO - 512u) / 512u);
+#if LAN78XX_FLOW
+	reg_write(FCT_FLOW, (8704u + 511u) / 512u | ((1024u + 511u) / 512u) << 8);
+	reg_write(FLOW, FLOW_TX_FCEN | 0xffffu);
+#else
 	reg_write(FLOW, 0);
+#endif
 	reg_write(RFE_CTL, RFE_CTL_BCAST_EN | RFE_CTL_DA_PERFECT);
 	printf("eth: FIFOs and receive filter set\n");
 
@@ -238,8 +275,8 @@ bool lan78xx_start(const struct usb_dev *dev, uint32_t link_ms, uint32_t flags) 
 	                   : common & 0x080                    ? "100 half"
 	                   : common & 0x040                    ? "10 full"
 	                                                       : "10 half";
-	printf("eth: link up after %u ms, %s duplex (LPA %04X, 1000 %04X)\n", ms, mode, lpa & 0xffff,
-	       s1000 & 0xffff);
+	printf("eth: link up after %u ms, %s duplex (LPA %04X, 1000 %04X, ours %04X), burst %u, flow %u\n",
+	       ms, mode, lpa & 0xffff, s1000 & 0xffff, adv & 0xffff, LAN78XX_BURST, LAN78XX_FLOW);
 
 	reg_read(MAC_CR, &v);
 	reg_write(MAC_CR, v | MAC_CR_AUTO); /* after the PHY: the MAC follows its speed */
@@ -272,6 +309,45 @@ int lan78xx_send(const void *frame, uint32_t len) {
  */
 /* one frame, left in the USB DMA buffer: *frame points at it until the next
  * receive (no copy, #120); the length, 0 for none, below 0 on an error */
+#if LAN78XX_BURST
+static uint32_t le32(const uint8_t *b) {
+	return (uint32_t)(b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24);
+}
+
+/* Each frame in a burst: rx_cmd_a, rx_cmd_b (4 bytes each), rx_cmd_c (2),
+ * the frame, then padding so that the next header starts on a 4-byte
+ * boundary (Linux lan78xx_rx: RXW_PADDING 2). */
+int lan78xx_recv_ref(const uint8_t **frame) {
+	const uint8_t *b = usb_dma_in();
+	for (;;) {
+		if (g_rx_off + RX_HDR <= g_rx_len) {
+			uint32_t a = le32(b + g_rx_off), off = g_rx_off + RX_HDR;
+			uint32_t len = a & 0x3fffu;
+			if (len > FRAME_MAX + 4u || off + len > g_rx_len) {
+				/* the rest of this burst cannot be trusted */
+				g_rx_bad++;
+				g_rx_len = g_rx_off = 0;
+				return -9;
+			}
+			g_rx_off = g_rx_off + 8u + ((len + 2u + 3u) & ~3u);
+			if (a & RX_CMD_A_RXE)
+				return -10;
+			g_rx_frames++;
+			*frame = b + off;
+			return (int)len;
+		}
+		g_rx_len = g_rx_off = 0;
+		bool cut = false;
+		int n = usb_bulk_in_burst(&g_in, &g_tog_in, RX_BURST, 20, &cut);
+		if (n <= 0)
+			return n;
+		g_rx_bursts++;
+		if (cut) /* the chip paused for 20 ms inside a burst: its last frame may be cut */
+			g_rx_part++;
+		g_rx_len = (uint32_t)n;
+	}
+}
+#else
 int lan78xx_recv_ref(const uint8_t **frame) {
 	int n = usb_bulk_in_try(&g_in, &g_tog_in, 0, 2048);
 	if (n <= 0)
@@ -287,6 +363,15 @@ int lan78xx_recv_ref(const uint8_t **frame) {
 		return -9;
 	*frame = b + RX_HDR;
 	return (int)len;
+}
+#endif
+
+/* the receive counters, for the TFTP summary */
+void lan78xx_rx_stats(void) {
+#if LAN78XX_BURST
+	printf("eth: LAN7800 %u frames in %u bursts, %u bad header(s), %u cut burst(s)\n", g_rx_frames,
+	       g_rx_bursts, g_rx_bad, g_rx_part);
+#endif
 }
 
 int lan78xx_recv(void *buf, uint32_t max) {

@@ -48,6 +48,12 @@ TFTP_PORT ?=
 # TFTP_BLKSIZE=n, TFTP_WINDOW=n (with NETBOOT=1): other than 16384 and 1
 TFTP_BLKSIZE ?=
 TFTP_WINDOW ?=
+# LAN78XX_BURST=0 (with NETBOOT=1, test): the LAN7800 path of one frame per
+# bulk transfer, as before rof #120's burst receive
+LAN78XX_BURST ?=
+# LAN78XX_FLOW=1 (with NETBOOT=1, test): the LAN7800 sends PAUSE frames when
+# its receive FIFO fills
+LAN78XX_FLOW ?=
 # NET_PHY_RESET=1 (with NETBOOT=1): reset the PHY and negotiate 100 Mbit
 # again, instead of keeping the negotiation that started at power-on
 NET_PHY_RESET ?= 0
@@ -95,6 +101,12 @@ CFLAGS += -DTFTP_SERVER='"$(TFTP_SERVER)"'
 endif
 ifneq ($(VC_MEM_MB),)
 CFLAGS += -DVC_MEM_MB=$(VC_MEM_MB)u
+endif
+ifneq ($(LAN78XX_FLOW),)
+CFLAGS += -DLAN78XX_FLOW=$(LAN78XX_FLOW)
+endif
+ifneq ($(LAN78XX_BURST),)
+CFLAGS += -DLAN78XX_BURST=$(LAN78XX_BURST)
 endif
 ifneq ($(TFTP_DIR),)
 CFLAGS += -DTFTP_DIR='"$(TFTP_DIR)"'
