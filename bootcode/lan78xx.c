@@ -245,6 +245,19 @@ bool lan78xx_start(const struct usb_dev *dev, uint32_t link_ms, uint32_t flags) 
 	 * came up; 100 Mbit is more than netboot needs (the USB 2.0 link caps
 	 * the chip at about 300 Mbit anyway). */
 	int w = 0;
+#if LAN78XX_FLOW
+	/* The switch obeys our PAUSE frames only when both sides advertised
+	 * pause (Test 1057: ours was 01E1, without it). Advertise symmetric
+	 * and asymmetric pause; renegotiate if the PHY came up without. */
+	{
+		int a = mdio_read(MII_ADVERTISE);
+		if (a >= 0 && (a & 0x0c00) != 0x0c00) {
+			mdio_write(MII_ADVERTISE, (uint32_t)a | 0x0c00u);
+			if (flags & ETH_NO_PHY)
+				mdio_write(MII_BMCR, BMCR_ANENABLE | BMCR_ANRESTART);
+		}
+	}
+#endif
 	if (!(flags & ETH_NO_PHY)) {
 		int c = mdio_read(MII_CTRL1000);
 		if (c >= 0)
