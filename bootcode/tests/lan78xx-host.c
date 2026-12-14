@@ -110,8 +110,8 @@ int main(void) {
 	expect(-9, 0);
 	expect(1518, 0x77);
 	expect(0, 0);
-	if (asked != RX_BURST || RX_BURST % 512u) {
-		printf("FAIL  read of %u bytes, want %u (a multiple of 512)\n", asked, RX_BURST);
+	if (asked != RX_READ || RX_READ % 512u || RX_READ < RX_BURST + 2048u) {
+		printf("FAIL  read of %u bytes, want %u (a multiple of 512, above the cap)\n", asked, RX_READ);
 		fails++;
 	}
 	lan78xx_rx_stats();

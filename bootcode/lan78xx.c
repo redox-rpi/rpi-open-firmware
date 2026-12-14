@@ -90,16 +90,17 @@ void *memcpy(void *dst, const void *src, size_t n); /* libc.c */
 #ifndef LAN78XX_BURST
 #define LAN78XX_BURST 1
 #endif
-/* one bulk IN read: at most BURST_CAP x 512 bytes of frames. The read asks
- * for exactly that much, so a full burst ends the transfer by its length
- * and a shorter one by its short packet. */
+/* BURST_CAP x 512 bytes: the chip ends a burst after the frame that
+ * crosses it, so one bulk IN read asks for more (Test 1055: a read of
+ * exactly the cap cut the last frame of every multi-fragment block). */
 #define RX_BURST (MAX_FIFO)
+#define RX_READ 32768u
 
 static struct usb_ep g_ep0, g_in, g_out;
 static uint32_t g_tog_in, g_tog_out;
 static uint8_t g_mac[6];
 static uint32_t g_rx_len, g_rx_off; /* the burst in usb_dma_in(), and where the next frame starts */
-static uint32_t g_rx_bursts, g_rx_frames, g_rx_bad, g_rx_part;
+static uint32_t g_rx_bursts, g_rx_frames, g_rx_bad, g_rx_part, g_rx_multi, g_rx_max;
 void lan78xx_rx_stats(void);
 
 static int reg_write(uint32_t reg, uint32_t val) {
@@ -214,7 +215,7 @@ bool lan78xx_start(const struct usb_dev *dev, uint32_t link_ms, uint32_t flags) 
 	       mac[4], mac[5]);
 
 	g_rx_len = g_rx_off = 0;
-	g_rx_bursts = g_rx_frames = g_rx_bad = g_rx_part = 0;
+	g_rx_bursts = g_rx_frames = g_rx_bad = g_rx_part = g_rx_multi = g_rx_max = 0;
 #if LAN78XX_BURST
 	reg_write(BURST_CAP, RX_BURST / 512u);
 	reg_read(HW_CFG, &v);
@@ -325,10 +326,14 @@ int lan78xx_recv_ref(const uint8_t **frame) {
 			uint32_t len = a & 0x3fffu;
 			if (len > FRAME_MAX + 4u || off + len > g_rx_len) {
 				/* the rest of this burst cannot be trusted */
+				if (g_rx_bad < 4)
+					printf("eth: bad header %08X at %u of a %u-byte burst\n", a, g_rx_off, g_rx_len);
 				g_rx_bad++;
 				g_rx_len = g_rx_off = 0;
 				return -9;
 			}
+			if (g_rx_off)
+				g_rx_multi++;
 			g_rx_off = g_rx_off + 8u + ((len + 2u + 3u) & ~3u);
 			if (a & RX_CMD_A_RXE)
 				return -10;
@@ -338,10 +343,12 @@ int lan78xx_recv_ref(const uint8_t **frame) {
 		}
 		g_rx_len = g_rx_off = 0;
 		bool cut = false;
-		int n = usb_bulk_in_burst(&g_in, &g_tog_in, RX_BURST, 20, &cut);
+		int n = usb_bulk_in_burst(&g_in, &g_tog_in, RX_READ, 20, &cut);
 		if (n <= 0)
 			return n;
 		g_rx_bursts++;
+		if ((uint32_t)n > g_rx_max)
+			g_rx_max = (uint32_t)n;
 		if (cut) /* the chip paused for 20 ms inside a burst: its last frame may be cut */
 			g_rx_part++;
 		g_rx_len = (uint32_t)n;
@@ -369,8 +376,9 @@ int lan78xx_recv_ref(const uint8_t **frame) {
 /* the receive counters, for the TFTP summary */
 void lan78xx_rx_stats(void) {
 #if LAN78XX_BURST
-	printf("eth: LAN7800 %u frames in %u bursts, %u bad header(s), %u cut burst(s)\n", g_rx_frames,
-	       g_rx_bursts, g_rx_bad, g_rx_part);
+	printf("eth: LAN7800 %u frames in %u bursts (%u not first in theirs, largest %u bytes), "
+	       "%u bad header(s), %u cut burst(s)\n",
+	       g_rx_frames, g_rx_bursts, g_rx_multi, g_rx_max, g_rx_bad, g_rx_part);
 #endif
 }
 
