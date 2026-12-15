@@ -18,7 +18,7 @@ Redox (#56). Build it with `redox-rpi/build-rof-card.sh` (#84), which has
 the Redox flags built in (minimal configuration, quiet boot):
 
 ```bash
-redox-rpi/build-rof-card.sh --redox <your redox-rpi clone> --version v0.1.0-rcN --publish
+redox-rpi/build-rof-card.sh --redox <your redox-rpi clone> --version v0.1.0-rcN --minimal --publish
 ```
  It is tested on each board from a cold start (power-on), with the
 serial line captured and an HDMI monitor attached.
