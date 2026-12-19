@@ -31,8 +31,12 @@
 # With --minimal the card carries the minimal Redox of a release card (#56):
 # the same pruned and stripped root and initfs as with --speed, so no
 # network, desktop or developer tools, but nothing else of --speed: all
-# other services stay, the display driver is the default one, and no
-# experiment is added.
+# other services stay and the display driver is the default one. The
+# partitions have a fixed size: experiment no-growfs (redox-rpi#1262) leaves
+# growfs out, so the first boot neither resizes nor restarts, and the rest
+# of a larger card stays unused. The root has 128 MiB free, the data
+# partition (/scheme/data) is 64 MiB. No service of the minimal Redox needs
+# the data partition; make-sdcard.sh --card-root always makes one.
 #
 # The initramfs is the initfs alone, which since redox-rpi#642 holds only
 # what mounting the root needs (about 10 MiB). The root file system is
@@ -45,7 +49,8 @@
 #   2. Redox, in the redox-rpi clone given with --redox (a clone of your
 #      own: the build writes into its upstream/ and build/)
 #   3. the card from make-sdcard.sh --direct --card-root (p1 FAT, p2 root,
-#      p3 data, which grows to the end of the card on the first boot); on
+#      p3 data, which grows to the end of the card on the first boot, but
+#      not with --minimal); on
 #      its FAT partition our bootcode.bin replaces Broadcom's bootcode.bin,
 #      start*.elf and fixup*.dat, with our config.txt, cmdline.txt (quiet,
 #      and the root's REDOXFS_UUID) and Broadcom's devicetrees with the
@@ -132,6 +137,12 @@ if [ "$speed" = yes ] || [ "$minimal" = yes ]; then
 		die "$redox has no console-image.sh --minimal"
 fi
 EXPERIMENTS=(quiet-boot)
+SIZES=()
+if [ "$minimal" = yes ]; then
+	[ -d "$redox/patches/experiments/no-growfs" ] || die "$redox has no experiment no-growfs (redox-rpi#1262, too old?)"
+	EXPERIMENTS+=(no-growfs)
+	SIZES=(--root-free 128 --data-size 64)
+fi
 OPTIONAL=(boot-no-errors rof-test-autologin)
 if [ "$speed" = yes ]; then
 	display="${display:-rpi-fb}"
@@ -206,7 +217,7 @@ echo "== card: make-sdcard.sh --direct --card-root ($rx_build)"
 img="$out/$name.img"
 rm -f "$img" "$img.xz" "$img.manifest.toml"
 "$redox/scripts/make-sdcard.sh" --direct "$redox/upstream/redox/build/aarch64/$flavor/harddrive.img" \
-	--card-root --out "$img" >"$work/sdcard.log" 2>&1 ||
+	--card-root "${SIZES[@]}" --out "$img" >"$work/sdcard.log" 2>&1 ||
 	{ tail -20 "$work/sdcard.log" >&2; die "make-sdcard.sh failed (log $work/sdcard.log)"; }
 rm -f "$img.xz" "$img.manifest.toml" # made again by publish-sdcard.sh
 p1=$(sfdisk -d "$img" | sed -n 's/.*1 : start= *\([0-9]*\),.*/\1/p')
@@ -225,6 +236,7 @@ if [ "$prune" = yes ]; then
 	[ -n "$initfs_len" ] || die "no initfs size in $work/console/manifest.txt"
 	head -c "$initfs_len" "$work/console/initramfs" >"$work/initfs"
 	head -c 8 "$work/initfs" | grep -q RedoxFtw || die "the stripped initfs does not start with RedoxFtw"
+	if [ "$minimal" = yes ] && grep -qa growfs "$work/initfs"; then die "growfs is still in the initfs"; fi
 	read -r s2 n2 < <(partx -g -o START,SECTORS -n 2 "$img")
 	dd if="$img" of="$work/root.fs" bs=512 skip="$s2" count="$n2" status=none
 	mnt="$work/mnt"
@@ -270,6 +282,8 @@ if [ "$prune" = yes ]; then
 	mcopy -o -i "$fat" "$work/initfs" ::/initramfs
 	echo "root $before KiB -> $after KiB, initfs $((initfs_len >> 10)) KiB; services: $left"
 	prune_info="minimal root=${before}KiB->${after}KiB services: $left"
+	[ "$minimal" = no ] || prune_info="$prune_info
+fixed size: the partitions do not grow, the rest of a larger card stays unused"
 	[ "$speed" = no ] ||
 		prune_info="speed display=$display silent=$silent root=${before}KiB->${after}KiB removed: $units; 60_data oneshot_async"
 fi
@@ -326,7 +340,7 @@ printf 'quiet %sRPI_FB=1280x720 %s\n' "$extra" "$root_words" >"$work/fat/cmdline
 	echo "firmware_banner $banner"
 	echo "redox redox-rpi $rx_commit ($(git -C "$redox" log -1 --format=%s | cut -c1-72))"
 	echo "redox_build $rx_build"
-	echo "redox_flags build-image.sh ${REDOX_FLAGS[*]}; make-sdcard.sh --direct --card-root"
+	echo "redox_flags build-image.sh ${REDOX_FLAGS[*]}; make-sdcard.sh --direct --card-root${SIZES[*]:+ ${SIZES[*]}}"
 	echo "broadcom_files $(basename "$fwc") (devicetrees and overlays only)"
 	echo "root partition 2, $root_words"
 	[ -z "$prune_info" ] || echo "$prune_info"
