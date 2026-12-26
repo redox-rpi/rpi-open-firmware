@@ -13,4 +13,13 @@ void wdog_feed(void);
 int otp_read(uint32_t row, uint32_t *v);
 void otp_report(void);
 void otp_key_mode(void);   /* only in the local build (otp-key.c, never in a repo) */
+/* monitor build (MONITOR=1) */
+void mon_bsta(void);
+void mon_regs(void);
+void mon_led(int on);
+void monitor(uint32_t wait_s);
+int mon_run(int argc, char **argv);
+int parse_hex(const char *s, uint32_t *out);
+int split(char *s, char **argv, int max);
+uint32_t crc32_buf(uint32_t a, uint32_t n);
 #endif

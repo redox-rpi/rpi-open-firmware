@@ -54,3 +54,31 @@ there is no write path in the code. It prints:
   if no key was ever programmed;
 - for the boot signing key rows (19–26), only how many are non-zero.
   The values are never printed.
+
+## start4-mon (test build with the serial monitor, #170)
+
+`build/start4-mon.elf`: the same start, then our serial monitor
+(`monitor.c`) with the Pi 3 monitor's protocol. The host script
+`bootcode/rbc-load.sh` works unchanged with
+`TTY=<Pi 400 serial port> LOG=<its log>`. **Never in a release:**
+anyone on the serial pins gets full control of the chip.
+
+Commands: `r`, `w`, `s`, `c`, `d`, `l`, `crc`, `g` (as on the Pi 3), and:
+
+- `bsta`: the bootloader's state block;
+- `otp N`: one OTP row, read only; it refuses rows 19–26;
+- `regs`: the clock registers;
+- `led N`: GPIO 42;
+- `reset`;
+- `boot`: for now the same as `reset`.
+
+It opens on Enter within 30 s, or on its own after that. The watchdog
+stays armed: it is fed while the monitor waits, and after 10 minutes
+with no input the monitor resets the board. Code started with `g` must
+return within 15 s.
+
+`build/blink-c1000000.bin` is a test payload: `l C1000000 N C`, then
+`g C1000000 5` blinks the power LED 5 times and returns `00000105`.
+
+`make test` runs a host test of the monitor protocol
+(`tests/mon-test.sh`).

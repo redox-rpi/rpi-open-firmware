@@ -44,7 +44,9 @@
 #define PM_WDOG   REG(0x7e100024)
 #define PM_PASSWD 0x5a000000u
 
-#if OTP
+#if MONITOR
+#define BUILD_ID_STR "start4-mon " BUILD_ID
+#elif OTP
 #define BUILD_ID_STR "start4-otp " BUILD_ID
 #else
 #define BUILD_ID_STR "start4-hello " BUILD_ID
@@ -148,6 +150,7 @@ static void text(const volatile uint8_t *p, int n) {
 		putc_(p[i] >= ' ' && p[i] <= '~' ? (char)p[i] : '.');
 }
 
+void mon_led(int on);
 static void led(int on) {
 	if (on)
 		GPSET1 = 1u << (42 - 32);
@@ -155,7 +158,7 @@ static void led(int on) {
 		GPCLR1 = 1u << (42 - 32);
 }
 
-static void dump_state(void) {
+void mon_bsta(void) {
 	kv("bsta[0]", bootloader_state[0]);
 	kv("bsta[1]", bootloader_state[1]);
 	kv("bsta[2]", bootloader_state[2]);
@@ -199,6 +202,21 @@ static void dump_state(void) {
 	}
 }
 
+void mon_led(int on) { led(on); }
+
+void mon_regs(void) {
+	/* clock state: CM and PLLC registers (BCM283x offsets;
+	 * whether they mean the same on the BCM2711 is part of the test) */
+	kv("CM_VPUCTL", REG(0x7e101008));
+	kv("CM_VPUDIV", REG(0x7e10100c));
+	kv("CM_PLLC", REG(0x7e101108));
+	kv("A2W_PLLC_CTRL", REG(0x7e102120));
+	kv("A2W_PLLC_FRAC", REG(0x7e102220));
+	kv("A2W_PLLC_CORE0", REG(0x7e102620));
+	kv("CM_UARTCTL", CM_UARTCTL);
+	kv("CM_UARTDIV", CM_UARTDIV);
+}
+
 void hello_main(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3,
 		uint32_t r4, uint32_t r5) {
 	uint32_t t_entry = ST_CLO;
@@ -224,24 +242,24 @@ void hello_main(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3,
 	__asm__ volatile("version %0" : "=r"(ver));
 	kv("version (VPU id)", ver);
 
-	dump_state();
+	mon_bsta();
 
-	/* clock state at entry: CM and PLLC registers (BCM283x offsets;
-	 * whether they mean the same on the BCM2711 is part of the test) */
-	kv("CM_VPUCTL", REG(0x7e101008));
-	kv("CM_VPUDIV", REG(0x7e10100c));
-	kv("CM_PLLC", REG(0x7e101108));
-	kv("A2W_PLLC_CTRL", REG(0x7e102120));
-	kv("A2W_PLLC_FRAC", REG(0x7e102220));
-	kv("A2W_PLLC_CORE0", REG(0x7e102620));
-	kv("CM_UARTCTL", CM_UARTCTL);
-	kv("CM_UARTDIV", CM_UARTDIV);
+	mon_regs();
 
 #if OTP
 	otp_report();
 #endif
 #if OTP_KEY
 	otp_key_mode();
+#endif
+#if MONITOR
+	led(1);
+	monitor(30);
+	puts_("reset\n");
+	delay_us(2000);
+	wdog_arm(10);
+	for (;;) {
+	}
 #endif
 
 	puts_("blinking the power LED for 40 s, then the watchdog resets the board\n");
@@ -258,4 +276,13 @@ void hello_main(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3,
 	puts_("\nstopped feeding the watchdog: reset within 15 s\n");
 	for (;;) {
 	}
+}
+
+/* gcc may emit calls to memset for zero-initialised arrays (-ffreestanding
+ * still allows that), so provide a small one */
+void *memset(void *d, int c, unsigned long n) {
+	volatile unsigned char *p = d;
+	while (n--)
+		*p++ = (unsigned char)c;
+	return d;
 }
