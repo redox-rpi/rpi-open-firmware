@@ -40,3 +40,17 @@ with a `config.txt` that holds `boot_load_flags=1`. That setting turns
 off the bootloader's compatibility check for custom firmware
 ([config.txt docs](https://www.raspberrypi.com/documentation/computers/config_txt.html#boot_load_flags)).
 Put the old files back to go back.
+
+## start4-otp
+
+The same program with a read-only OTP report (`otp.c`), for the
+secure-boot cross-check in #168. It sends only the OTP read command, and
+there is no write path in the code. It prints:
+
+- boot mode rows 17 and 18. Bit 15 means the ROM's development key is
+  revoked, i.e. secure boot ([OTP bits](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#otp-register-and-bit-definitions)).
+  Bit 14 is the "new signing scheme" from community notes;
+- rows 47–54, the hash of a customer secure-boot key. They are all zero
+  if no key was ever programmed;
+- for the boot signing key rows (19–26), only how many are non-zero.
+  The values are never printed.

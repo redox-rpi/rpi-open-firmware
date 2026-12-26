@@ -20,8 +20,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include <stdint.h>
-
-#define REG(a) (*(volatile uint32_t *)(a))
+#include "start4.h"
 
 #define GPFSEL1   REG(0x7e200004)
 #define GPFSEL4   REG(0x7e200010)
@@ -45,7 +44,11 @@
 #define PM_WDOG   REG(0x7e100024)
 #define PM_PASSWD 0x5a000000u
 
+#if OTP
+#define BUILD_ID_STR "start4-otp " BUILD_ID
+#else
 #define BUILD_ID_STR "start4-hello " BUILD_ID
+#endif
 
 /* Compatibility flags read by the bootloader (docs/start4.txt): bit 0
  * C0 chip, bit 1 Pi 400, 0x10 USB MSD, 0x20 BCM USB MSD, 0x80 network.
@@ -61,12 +64,15 @@ volatile uint32_t bootloader_state[4] = { 0x41545342, 0, 0, 0 };
 /* watchdog: 16 us ticks, at most 0xfffff (about 16.7 s) */
 #define WDOG_TICKS(s) ((uint32_t)(s) << 16)
 
+static void wdog_arm(uint32_t ticks);
+void wdog_feed(void) { wdog_arm(WDOG_TICKS(15)); }
+
 static void wdog_arm(uint32_t ticks) {
 	PM_WDOG = PM_PASSWD | (ticks & 0xfffff);
 	PM_RSTC = PM_PASSWD | (PM_RSTC & ~0x30u) | 0x20;   /* full reset */
 }
 
-static void delay_us(uint32_t us) {
+void delay_us(uint32_t us) {
 	uint32_t t0 = ST_CLO;
 	while (ST_CLO - t0 < us) {
 	}
@@ -92,7 +98,7 @@ static void uart_init(void) {
 	UART_CR = 0x301;    /* TX, RX, enable */
 }
 
-static void putc_(char c) {
+void putc_(char c) {
 	if (c == '\n')
 		putc_('\r');
 	while (UART_FR & 0x20) {
@@ -100,22 +106,33 @@ static void putc_(char c) {
 	UART_DR = (uint8_t)c;
 }
 
-static void puts_(const char *s) {
+void puts_(const char *s) {
 	while (*s)
 		putc_(*s++);
 }
 
-static void hex(uint32_t v) {
+void hex(uint32_t v) {
 	puts_("0x");
 	for (int i = 28; i >= 0; i -= 4)
 		putc_("0123456789abcdef"[(v >> i) & 15]);
 }
 
-static void kv(const char *k, uint32_t v) {
+void kv(const char *k, uint32_t v) {
 	puts_(k);
 	puts_(" ");
 	hex(v);
 	puts_("\n");
+}
+
+/* -1 if no byte within us; feeds the watchdog while waiting */
+int uart_getc_timeout(uint32_t us) {
+	uint32_t t0 = ST_CLO;
+	while (UART_FR & 0x10) {   /* RX FIFO empty */
+		if (ST_CLO - t0 >= us)
+			return -1;
+		wdog_feed();
+	}
+	return (int)(UART_DR & 0xff);
 }
 
 static void tag_name(uint32_t t) {
@@ -219,6 +236,13 @@ void hello_main(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3,
 	kv("A2W_PLLC_CORE0", REG(0x7e102620));
 	kv("CM_UARTCTL", CM_UARTCTL);
 	kv("CM_UARTDIV", CM_UARTDIV);
+
+#if OTP
+	otp_report();
+#endif
+#if OTP_KEY
+	otp_key_mode();
+#endif
 
 	puts_("blinking the power LED for 40 s, then the watchdog resets the board\n");
 	uint32_t t0 = ST_CLO;
