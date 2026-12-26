@@ -28,6 +28,16 @@
 # data partition's mount (60_data) runs in the background, so the logins
 # do not wait for it (redox-rpi#1126).
 #
+# With --minimal the card carries the minimal Redox of a release card (#56):
+# the same pruned and stripped root and initfs as with --speed, so no
+# network, desktop or developer tools, but nothing else of --speed: all
+# other services stay and the display driver is the default one. The
+# partitions have a fixed size: experiment no-growfs (redox-rpi#1262) leaves
+# growfs out, so the first boot neither resizes nor restarts, and the rest
+# of a larger card stays unused. The root has 128 MiB free, the data
+# partition (/scheme/data) is 64 MiB. No service of the minimal Redox needs
+# the data partition; make-sdcard.sh --card-root always makes one.
+#
 # The initramfs is the initfs alone, which since redox-rpi#642 holds only
 # what mounting the root needs (about 10 MiB). The root file system is
 # partition 2 of the card, found by the REDOXFS_UUID in cmdline.txt.
@@ -39,7 +49,8 @@
 #   2. Redox, in the redox-rpi clone given with --redox (a clone of your
 #      own: the build writes into its upstream/ and build/)
 #   3. the card from make-sdcard.sh --direct --card-root (p1 FAT, p2 root,
-#      p3 data, which grows to the end of the card on the first boot); on
+#      p3 data, which grows to the end of the card on the first boot, but
+#      not with --minimal); on
 #      its FAT partition our bootcode.bin replaces Broadcom's bootcode.bin,
 #      start*.elf and fixup*.dat, with our config.txt, cmdline.txt (quiet,
 #      and the root's REDOXFS_UUID) and Broadcom's devicetrees with the
@@ -56,7 +67,7 @@
 # Usage:
 #   redox-rpi/build-rof-card.sh --redox <redox-rpi clone> [--zero2w]
 #                               [--version <v>] [--family <name>]
-#                               [--out <dir>] [--publish]
+#                               [--out <dir>] [--publish] [--minimal]
 #                               [--speed [--display <driver>] [--silent]]
 #
 #   --redox    the redox-rpi clone to build Redox in, at the commit you want
@@ -68,6 +79,7 @@
 #   --out      where the card and its files go (default build/rof-card in
 #              this repository)
 #   --publish  publish the card on the image server
+#   --minimal  the minimal Redox, for a release card (see above)
 #   --speed    the fast-boot card (see above)
 #   --display  with --speed: rpi-fb (default), vc4d, or none (vc4d chosen
 #              and its service removed: the firmware's framebuffer only)
@@ -88,6 +100,7 @@ version=""
 out="$HERE/build/rof-card"
 publish=no
 speed=no
+minimal=no
 display=""
 silent=no
 
@@ -101,6 +114,7 @@ while [ $# -gt 0 ]; do
 	--out) out="$2"; shift 2 ;;
 	--publish) publish=yes; shift ;;
 	--speed) speed=yes; shift ;;
+	--minimal) minimal=yes; shift ;;
 	--display) display="$2"; shift 2 ;;
 	--silent) silent=yes; shift ;;
 	-h | --help) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
@@ -115,14 +129,25 @@ grep -q -- '--card-root' "$redox/scripts/make-sdcard.sh" || die "$redox has no m
 grep -q -- '--no-test-experiments' "$redox/scripts/build-image.sh" || die "$redox has no build-image.sh --no-test-experiments (too old?)"
 [ -d "$redox/patches/experiments/quiet-boot" ] || die "$redox has no experiment quiet-boot (too old?)"
 [ "$speed" = yes ] || { [ -z "$display" ] && [ "$silent" = no ]; } || die "--display and --silent need --speed"
+[ "$speed" = no ] || [ "$minimal" = no ] || die "--speed has the minimal Redox already, leave out --minimal"
+prune=no
+if [ "$speed" = yes ] || [ "$minimal" = yes ]; then
+	prune=yes
+	[ -x "$redox/scripts/console-image.sh" ] && grep -q -- '--minimal' "$redox/scripts/console-image.sh" ||
+		die "$redox has no console-image.sh --minimal"
+fi
 EXPERIMENTS=(quiet-boot)
+SIZES=()
+if [ "$minimal" = yes ]; then
+	[ -d "$redox/patches/experiments/no-growfs" ] || die "$redox has no experiment no-growfs (redox-rpi#1262, too old?)"
+	EXPERIMENTS+=(no-growfs)
+	SIZES=(--root-free 128 --data-size 64)
+fi
 OPTIONAL=(boot-no-errors rof-test-autologin)
 if [ "$speed" = yes ]; then
 	display="${display:-rpi-fb}"
 	case "$display" in rpi-fb | vc4d | none) ;; *) die "--display $display: rpi-fb, vc4d or none" ;; esac
 	[ -d "$redox/patches/experiments/rpi-fb" ] || die "$redox has no experiment rpi-fb"
-	[ -x "$redox/scripts/console-image.sh" ] && grep -q -- '--minimal' "$redox/scripts/console-image.sh" ||
-		die "$redox has no console-image.sh --minimal"
 	[ -f "$HERE/redox-rpi/speed-units.txt" ] || die "redox-rpi/speed-units.txt missing"
 	[ "$silent" = no ] || grep -q 'SILENT' "$redox"/patches/experiments/quiet-boot/kernel/*.patch ||
 		die "$redox has no SILENT in experiment quiet-boot (redox-rpi#1065)"
@@ -136,7 +161,7 @@ done
 REDOX_FLAGS=("--$flavor" --no-test-experiments)
 for e in "${EXPERIMENTS[@]}"; do REDOX_FLAGS+=(--experiment "$e"); done
 needs=(mcopy mdel mtype sfdisk fdtoverlay fdtget fdtput sha256sum)
-[ "$speed" = no ] || needs+=(partx fusermount)
+[ "$prune" = no ] || needs+=(partx fusermount)
 for need in "${needs[@]}"; do
 	command -v "$need" >/dev/null || die "$need missing"
 done
@@ -192,7 +217,7 @@ echo "== card: make-sdcard.sh --direct --card-root ($rx_build)"
 img="$out/$name.img"
 rm -f "$img" "$img.xz" "$img.manifest.toml"
 "$redox/scripts/make-sdcard.sh" --direct "$redox/upstream/redox/build/aarch64/$flavor/harddrive.img" \
-	--card-root --out "$img" >"$work/sdcard.log" 2>&1 ||
+	--card-root "${SIZES[@]}" --out "$img" >"$work/sdcard.log" 2>&1 ||
 	{ tail -20 "$work/sdcard.log" >&2; die "make-sdcard.sh failed (log $work/sdcard.log)"; }
 rm -f "$img.xz" "$img.manifest.toml" # made again by publish-sdcard.sh
 p1=$(sfdisk -d "$img" | sed -n 's/.*1 : start= *\([0-9]*\),.*/\1/p')
@@ -200,10 +225,10 @@ p1=$(sfdisk -d "$img" | sed -n 's/.*1 : start= *\([0-9]*\),.*/\1/p')
 fat="$img@@$((p1 * 512))"
 root_words=$(mtype -i "$fat" ::/cmdline.txt | tr -d '\r\n')
 [[ "$root_words" = REDOXFS_UUID=* ]] || die "cmdline.txt of the card has no REDOXFS_UUID: $root_words"
-speed_info=""
-if [ "$speed" = yes ]; then
-	# The minimal root and the stripped initfs (--speed)
-	echo "== speed: console-image.sh --minimal, minimal root on partition 2"
+prune_info=""
+if [ "$prune" = yes ]; then
+	# The minimal root and the stripped initfs (--minimal, --speed)
+	echo "== minimal: console-image.sh --minimal, minimal root on partition 2"
 	"$redox/scripts/console-image.sh" --minimal --image "$redox/upstream/redox/build/aarch64/$flavor/harddrive.img" \
 		--out "$work/console" --size 48 >"$work/console.log" 2>&1 ||
 		{ tail -20 "$work/console.log" >&2; die "console-image.sh --minimal failed (log $work/console.log)"; }
@@ -211,6 +236,7 @@ if [ "$speed" = yes ]; then
 	[ -n "$initfs_len" ] || die "no initfs size in $work/console/manifest.txt"
 	head -c "$initfs_len" "$work/console/initramfs" >"$work/initfs"
 	head -c 8 "$work/initfs" | grep -q RedoxFtw || die "the stripped initfs does not start with RedoxFtw"
+	if [ "$minimal" = yes ] && grep -qa growfs "$work/initfs"; then die "growfs is still in the initfs"; fi
 	read -r s2 n2 < <(partx -g -o START,SECTORS -n 2 "$img")
 	dd if="$img" of="$work/root.fs" bs=512 skip="$s2" count="$n2" status=none
 	mnt="$work/mnt"
@@ -218,7 +244,8 @@ if [ "$speed" = yes ]; then
 	"$redox/upstream/redox/build/fstools/bin/redoxfs" "$work/root.fs" "$mnt" >"$work/redoxfs.log" 2>&1 &
 	for _ in $(seq 1 50); do mountpoint -q "$mnt" && break; sleep 0.1; done
 	mountpoint -q "$mnt" || { cat "$work/redoxfs.log" >&2; die "cannot mount the root of $img"; }
-	units=$(sed 's/#.*//' "$HERE/redox-rpi/speed-units.txt" | xargs)
+	units=""
+	[ "$speed" = no ] || units=$(sed 's/#.*//' "$HERE/redox-rpi/speed-units.txt" | xargs)
 	[ "$display" != none ] || units="$units 15_vc4d.service"
 	strip="$redox/upstream/redox/prefix/aarch64-unknown-redox/clang-install/bin/llvm-strip"
 	before=$(du -sk "$mnt" | cut -f1)
@@ -239,7 +266,7 @@ if [ "$speed" = yes ]; then
 		# still to come. Nothing before the login reads /scheme/data on
 		# this card (no timesync). Not sed -i: it fails on the FUSE mount.
 		data=usr/lib/init.d/60_data.service
-		if [ -f "$data" ]; then
+		if [ "$speed" = yes ] && [ -f "$data" ]; then
 			grep -q '^type = "oneshot"$' "$data" || { echo "$data: no oneshot type to change" >&2; exit 1; }
 			unit=$(sed 's/^type = "oneshot"$/type = "oneshot_async"/' "$data")
 			printf '%s\n' "$unit" >"$data"
@@ -254,7 +281,11 @@ if [ "$speed" = yes ]; then
 	dd if="$work/root.fs" of="$img" bs=512 seek="$s2" conv=notrunc status=none
 	mcopy -o -i "$fat" "$work/initfs" ::/initramfs
 	echo "root $before KiB -> $after KiB, initfs $((initfs_len >> 10)) KiB; services: $left"
-	speed_info="speed display=$display silent=$silent root=${before}KiB->${after}KiB removed: $units; 60_data oneshot_async"
+	prune_info="minimal root=${before}KiB->${after}KiB services: $left"
+	[ "$minimal" = no ] || prune_info="$prune_info
+fixed size: the partitions do not grow, the rest of a larger card stays unused"
+	[ "$speed" = no ] ||
+		prune_info="speed display=$display silent=$silent root=${before}KiB->${after}KiB removed: $units; 60_data oneshot_async"
 fi
 mtype -i "$fat" ::/kernel8.img >"$work/fat/kernel8.img"
 mtype -i "$fat" ::/initramfs >"$work/fat/initramfs"
@@ -309,10 +340,10 @@ printf 'quiet %sRPI_FB=1280x720 %s\n' "$extra" "$root_words" >"$work/fat/cmdline
 	echo "firmware_banner $banner"
 	echo "redox redox-rpi $rx_commit ($(git -C "$redox" log -1 --format=%s | cut -c1-72))"
 	echo "redox_build $rx_build"
-	echo "redox_flags build-image.sh ${REDOX_FLAGS[*]}; make-sdcard.sh --direct --card-root"
+	echo "redox_flags build-image.sh ${REDOX_FLAGS[*]}; make-sdcard.sh --direct --card-root${SIZES[*]:+ ${SIZES[*]}}"
 	echo "broadcom_files $(basename "$fwc") (devicetrees and overlays only)"
 	echo "root partition 2, $root_words"
-	[ -z "$speed_info" ] || echo "$speed_info"
+	[ -z "$prune_info" ] || echo "$prune_info"
 	(cd "$work/fat" && sha256sum bootcode.bin config.txt cmdline.txt kernel8.img initramfs \
 		redox-3bp.dtb redox-zero2w.dtb | sed 's/^/sha256 /')
 } >"$work/fat/rof-card.txt"

@@ -18,12 +18,19 @@ Redox (#56). Build it with `redox-rpi/build-rof-card.sh` (#84), which has
 the Redox flags built in (minimal configuration, quiet boot):
 
 ```bash
-redox-rpi/build-rof-card.sh --redox <your redox-rpi clone> --version v0.1.0-rcN --publish
+redox-rpi/build-rof-card.sh --redox <your redox-rpi clone> --version v0.1.0-rcN --minimal --publish
 ```
- It is tested on each board from a cold start (power-on), with the
+
+The card has a fixed size (experiment `no-growfs`, redox-rpi#1262): the
+first boot does not resize anything and does not restart, and the rest of a
+larger card stays unused.
+
+It is tested on each board from a cold start (power-on), with the
 serial line captured and an HDMI monitor attached.
 
 - [ ] **Boot to login** on the 3B+ and on the Zero 2 W.
+- [ ] **Fixed size:** the first boot has no restart and no `growfs` line on
+      the serial log.
 - [ ] **HDMI:** the boot screen, then the Redox console (person check).
 - [ ] **Boot time** from power-on to `redox login:`, per board, measured as
       in [boot-time.md](boot-time.md) and added to its table.
@@ -45,5 +52,7 @@ serial line captured and an HDMI monitor attached.
 ## Release
 
 - [ ] The release notes list the files (`bootcode.bin`, the card image),
-      the boards, the limits, the tests above and the boot times.
+      the boards, the limits, the tests above and the boot times. One of
+      the limits: the card image does not grow, so the rest of a larger card
+      stays unused.
 - [ ] The maintainer approves the tag on the exact commit.
