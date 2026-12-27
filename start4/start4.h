@@ -22,4 +22,9 @@ int mon_run(int argc, char **argv);
 int parse_hex(const char *s, uint32_t *out);
 int split(char *s, char **argv, int max);
 uint32_t crc32_buf(uint32_t a, uint32_t n);
+void hex8_(uint32_t v);
+void wdog_set(uint32_t s);          /* 0 = off, else seconds (max 16) */
+extern uint32_t entry_regs[6];
+void cmd_elf(uint32_t b, uint32_t len);
+void cmd_boot(uint32_t b, uint32_t len, uint32_t wdog_s);
 #endif

@@ -22,9 +22,9 @@ build/start4-otp.elf: start.S hello.c otp.c start4.h linker.ld $(OTP_KEY_SRC)
 	mkdir -p build
 	$(CC) $(CFLAGS) -DOTP=1 $(if $(OTP_KEY_SRC),-DOTP_KEY=1) -T linker.ld -o $@ start.S hello.c otp.c $(OTP_KEY_SRC) -lgcc
 
-build/start4-mon.elf: start.S hello.c otp.c monitor.c start4.h linker.ld
+build/start4-mon.elf: start.S hello.c otp.c monitor.c elf.c start4.h linker.ld
 	mkdir -p build
-	$(CC) $(CFLAGS) -DMONITOR=1 -T linker.ld -o $@ start.S hello.c otp.c monitor.c -lgcc
+	$(CC) $(CFLAGS) -DMONITOR=1 -T linker.ld -o $@ start.S hello.c otp.c monitor.c elf.c -lgcc
 
 # monitor test payload: raw binary for "l C1000000 N C" + "g C1000000 N"
 build/blink-c1000000.bin: payload/blink.c payload/payload.ld

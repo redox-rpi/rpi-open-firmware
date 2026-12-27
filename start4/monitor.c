@@ -14,7 +14,10 @@
  *   regs           clock and PLL registers
  *   led N          power LED (GPIO 42) on (1) or off (0)
  *   reset          full chip reset through the watchdog
- *   boot           for now the same as reset (#170 step 3)
+ *   elf A N        check a loaded VPU ELF and list its segments (elf.c)
+ *   boot A N [W]   start a loaded VPU ELF like the bootloader does, e.g.
+ *                  Broadcom's start4.elf; W = watchdog seconds (default 15)
+ *   boot           with no arguments: the same as reset
  * The watchdog stays armed: it is fed while the monitor waits, and after
  * MON_IDLE_S seconds with no input the monitor resets the board, so the
  * lab Pi 400 (no power switch) never hangs.
@@ -38,7 +41,7 @@
 
 static char line[128];
 
-static void hex8(uint32_t v) {
+void hex8_(uint32_t v) {
 	for (int i = 28; i >= 0; i -= 4)
 		putc_("0123456789ABCDEF"[(v >> i) & 15]);
 }
@@ -158,9 +161,9 @@ static void err(const char *msg, const char *arg) {
 
 static void ok_av(uint32_t a, uint32_t v) {
 	puts_("ok ");
-	hex8(a);
+	hex8_(a);
 	puts_(" ");
-	hex8(v);
+	hex8_(v);
 	puts_("\n");
 }
 
@@ -194,20 +197,20 @@ static void cmd_load(uint32_t addr, uint32_t len, int check, uint32_t want) {
 	if (check && got != want) {
 		drain_input();
 		puts_("err crc32 ");
-		hex8(got);
+		hex8_(got);
 		puts_(" want ");
-		hex8(want);
+		hex8_(want);
 		puts_("\n");
 		return;
 	}
 	puts_("ok crc32 ");
-	hex8(got);
+	hex8_(got);
 	puts_("\n");
 }
 
 static void cmd_dump(uint32_t addr, uint32_t len) {
 	for (uint32_t off = 0; off < len; off += 16) {
-		hex8(addr + off);
+		hex8_(addr + off);
 		putc_(':');
 		for (uint32_t i = off; i < off + 16 && i < len; i++) {
 			uint8_t b = MEM8(addr + i);
@@ -232,7 +235,7 @@ int mon_run(int argc, char **argv) {
 	int n = argc - 1;
 
 	if (streq(c, "help") || streq(c, "?")) {
-		puts_("r A | w A V | s A M | c A M | d A N | l A N [C] | crc A N | g A [r0..r3] | bsta | otp N | regs | led N | reset | boot\nok\n");
+		puts_("r A | w A V | s A M | c A M | d A N | l A N [C] | crc A N | g A [r0..r3] | bsta | otp N | regs | led N | reset | elf A N | boot [A N [W]]\nok\n");
 		return 0;
 	}
 	if (n > 5) {
@@ -268,7 +271,7 @@ int mon_run(int argc, char **argv) {
 		cmd_load(a[0], a[1], n == 3, a[2]);
 	} else if (streq(c, "crc") && n == 2) {
 		puts_("ok crc32 ");
-		hex8(crc32_buf(a[0], a[1]));
+		hex8_(crc32_buf(a[0], a[1]));
 		puts_("\n");
 	} else if (streq(c, "g") && n >= 1) {
 #ifdef HOST
@@ -276,7 +279,7 @@ int mon_run(int argc, char **argv) {
 #else
 		uint32_t r = ((vpu_fn)a[0])(a[1], a[2], a[3], a[4]);
 		puts_("ok ret ");
-		hex8(r);
+		hex8_(r);
 		puts_("\n");
 #endif
 	} else if (streq(c, "otp") && n == 1) {
@@ -300,8 +303,12 @@ int mon_run(int argc, char **argv) {
 	} else if (streq(c, "led") && n == 1) {
 		mon_led(a[0] != 0);
 		puts_("ok\n");
+	} else if (streq(c, "elf") && n == 2) {
+		cmd_elf(a[0], a[1]);
+	} else if (streq(c, "boot") && (n == 2 || n == 3)) {
+		cmd_boot(a[0], a[1], n == 3 ? a[2] : 15);
 	} else if ((streq(c, "reset") || streq(c, "boot")) && n == 0) {
-		puts_(streq(c, "boot") ? "ok boot (reset for now)\n" : "ok reset\n");
+		puts_("ok reset\n");
 		return 1;
 	} else {
 		err("unknown command or wrong argument count:", c);

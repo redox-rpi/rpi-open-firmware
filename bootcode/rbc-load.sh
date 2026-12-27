@@ -2,7 +2,7 @@
 # Load a file into the Pi's SDRAM through the bootcode serial monitor
 # (test builds, MONITOR=1) and optionally run it.
 #
-# Usage: bootcode/rbc-load.sh [--enter] FILE [ADDR] [chain|chainmon|go|none]
+# Usage: bootcode/rbc-load.sh [--enter] FILE [ADDR] [chain|chainmon|go|elf|boot|none]
 #   --enter  first wait for the monitor's "press Enter" line after a reset
 #            and open the monitor
 #   ADDR     default 0xc1000000 (SDRAM at 16 MB, uncached alias)
@@ -11,6 +11,9 @@
 #            "press Enter" line and open its monitor, so a newer monitor
 #            replaces the card's without a card swap
 #   go       call VPU code at ADDR and print its return value
+#   elf      Pi 400 start4 monitor: check FILE as a VPU ELF, list segments
+#   boot     Pi 400 start4 monitor: start FILE as start4.elf (e.g.
+#            Broadcom's); watchdog stays on for 15 s (WDOG=0..16 changes it)
 #
 # It only writes to the serial port. Replies are read from the log that
 # the one serial reader on the host writes (cat /dev/ttyUSB0 >> LOG), so
@@ -107,6 +110,16 @@ go)
 	off=$(log_size)
 	send "g $ADDR"
 	wait_for "$off" '^(ok ret|err)' 30
+	;;
+elf)
+	off=$(log_size)
+	send "elf $ADDR $(printf '%x' "$LEN")"
+	wait_for "$off" '^(ok elf|err)' 10
+	;;
+boot)
+	off=$(log_size)
+	send "boot $ADDR $(printf '%x' "$LEN") $(printf '%x' "${WDOG:-15}")"
+	wait_for "$off" '^(ok boot|err)' 10
 	;;
 none) ;;
 *) echo "unknown action $ACTION" >&2; exit 1 ;;

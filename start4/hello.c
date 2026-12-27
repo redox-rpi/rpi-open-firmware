@@ -68,6 +68,15 @@ volatile uint32_t bootloader_state[4] = { 0x41545342, 0, 0, 0 };
 
 static void wdog_arm(uint32_t ticks);
 void wdog_feed(void) { wdog_arm(WDOG_TICKS(15)); }
+#if MONITOR
+/* before a jump into other code: 0 = off (as Linux stops it), else s seconds */
+void wdog_set(uint32_t s) {
+	if (s == 0)
+		PM_RSTC = PM_PASSWD | 0x102;
+	else
+		wdog_arm(s >= 16 ? 0xfffff : WDOG_TICKS(s));
+}
+#endif
 
 static void wdog_arm(uint32_t ticks) {
 	PM_WDOG = PM_PASSWD | (ticks & 0xfffff);
@@ -220,6 +229,14 @@ void mon_regs(void) {
 void hello_main(uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3,
 		uint32_t r4, uint32_t r5) {
 	uint32_t t_entry = ST_CLO;
+#if MONITOR
+	entry_regs[0] = r0;
+	entry_regs[1] = r1;
+	entry_regs[2] = r2;
+	entry_regs[3] = r3;
+	entry_regs[4] = r4;
+	entry_regs[5] = r5;
+#endif
 
 	/* LED first: visible even if the UART part fails */
 	uint32_t f = GPFSEL4;

@@ -69,8 +69,16 @@ Commands: `r`, `w`, `s`, `c`, `d`, `l`, `crc`, `g` (as on the Pi 3), and:
 - `otp N`: one OTP row, read only; it refuses rows 19–26;
 - `regs`: the clock registers;
 - `led N`: GPIO 42;
-- `reset`;
-- `boot`: for now the same as `reset`.
+- `reset` (`boot` with no arguments does the same);
+- `elf A N`: checks the VPU ELF loaded at `A` (`N` bytes) and lists its
+  segments;
+- `boot A N [W]`: starts that ELF the way the EEPROM bootloader starts
+  `start4.elf` (`elf.c`). It copies each segment to its address, zeroes
+  the rest, and writes `0x40000` into word 1 of the `BSTA` marker. Then it
+  jumps to the entry with `r0` = entry and `r1`..`r5` as the bootloader
+  gave them to us. `W` is the watchdog after the jump: 15 s by default,
+  0 = off (only with a person at the Pi). Segments below 32 MB, or ones
+  that overlap the monitor or the loaded file, are refused.
 
 It opens on Enter within 30 s, or on its own after that. The watchdog
 stays armed: it is fed while the monitor waits, and after 10 minutes
@@ -79,6 +87,22 @@ return within 15 s.
 
 `build/blink-c1000000.bin` is a test payload: `l C1000000 N C`, then
 `g C1000000 5` blinks the power LED 5 times and returns `00000105`.
+
+To hand over to Broadcom's firmware without a file swap, add its
+`start4.elf` to ours as one more segment. The EEPROM then loads both
+over netboot in one go:
+
+```
+./bundle.py build/start4-mon.elf <Broadcom start4.elf> C8000000 start4.elf
+```
+
+The result contains Broadcom's file: keep it local, never in a repo. In
+the monitor, `elf C8000000 <len>` lists its segments and
+`boot C8000000 <len>` starts it. `<len>` is the size of Broadcom's file
+in hex, which `bundle.py` prints.
+
+Without a bundle, `bootcode/rbc-load.sh FILE 0xc8000000 elf` (or `boot`)
+loads it over serial instead. At 115200 baud that takes about 7 min.
 
 `make test` runs a host test of the monitor protocol
 (`tests/mon-test.sh`).
