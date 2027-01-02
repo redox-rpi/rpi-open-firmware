@@ -162,6 +162,7 @@ our own VPU loader (M2) replaces the built-in Broadcom image.
 | `rng.c` | starts the hardware RNG before the files load, so its warm-up (about 850 ms) is over when the OS asks for random words (rof #90) | new; registers and start sequence from Linux `bcm2835-rng.c` |
 | `armstub8-builtin.h` | the built-in armstub8 from `../armstub`, `make armstub-header`; `tests/armstub-header.sh --check` compares it |
 | `arm.c` | ARM start for the monitor's `arm`: address map, ARM clock (PLLB), ARM power domain, bridge; ported from rpi-open-firmware's ARM control and power drivers |
+| `armclk.h` | PLLB settings for an ARM clock and the display sampler's clock word with the x2 prescaler (rof #150), no hardware access; host test in `tests/armclk-test.sh` | new |
 | `chain-image.S` | places a `bootcode.bin` image in the boot selector build | new; the image is Broadcom's, unchanged |
 | `monitor.c`, `go-test.S`, `rbc-load.sh`, `libc.c` | serial monitor (test builds), its test payload and host script, `memset`/`memcpy` | new; cache flush registers from Broadcom's `vpu_l1_cache_ctrl.h` |
 | `sdram.c` | LPDDR2 set-up and self test | rpi-open-firmware `firmware/sdram.c` (Julian Brown and the rpi-open-firmware authors); sequence, timings and magic values unchanged; self test extended |
