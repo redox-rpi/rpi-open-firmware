@@ -97,6 +97,8 @@ static uint32_t g_tftp_blk = TFTP_BLKSIZE, g_tftp_win = TFTP_WINDOW;
 static bool net_start(void) {
 	bs_step(15, "network boot: ", "USB and Ethernet");
 	uint32_t t0 = timer_us();
+	for (int i = 0; i < NT_N; i++)
+		g_net_t[i] = t0;
 	/*
 	 * usb_power_on() pulses the LAN7800's reset, and its PHY starts to
 	 * negotiate right away, advertising every mode. Keep that (ETH_NO_PHY)
@@ -142,6 +144,12 @@ static bool net_start(void) {
 	printf("boot64: network up in %u ms, TFTP server ", (timer_us() - t0) / 1000u);
 	net_print_ip(g_server);
 	printf("\n");
+	/* each step in ms (#156); the PHY negotiates from the end of power on */
+	const uint32_t *n = g_net_t;
+	printf("boot64: network steps: power %u, USB %u, LAN7800 %u, link %u (%u since the LAN reset), DHCP %u ms\n",
+	       (n[NT_POWER] - t0) / 1000u, (n[NT_USB] - n[NT_POWER]) / 1000u, (n[NT_LAN] - n[NT_USB]) / 1000u,
+	       (n[NT_LINK] - n[NT_LAN]) / 1000u, (n[NT_LINK] - n[NT_POWER]) / 1000u,
+	       (n[NT_DHCP] - n[NT_LINK]) / 1000u);
 	bs_step(20, "network boot", 0);
 	return true;
 }
@@ -426,6 +434,25 @@ static bool add_psci(struct dt *t) {
 	if (p < 0 || !dt_setprop(t, p, "compatible", compat, sizeof compat) || !dt_setprop_str(t, p, "method", "smc"))
 		return false;
 	printf("boot64: the armstub answers PSCI, /psci added (method smc)\n");
+	/*
+	 * "CPON" at 0x108: the stub also answers CPU_ON (rof #161), so the
+	 * kernel starts cores 1-3 through PSCI, not the spin table.
+	 */
+	const volatile uint8_t *c = (const volatile uint8_t *)(B64_STUB + 0x108);
+	if (c[0] != 'C' || c[1] != 'P' || c[2] != 'O' || c[3] != 'N')
+		return true;
+	static const char *const cpu[] = {"cpu@0", "cpu@1", "cpu@2", "cpu@3"};
+	int32_t cpus = dt_path(t, "/cpus");
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < 4; i++) {
+		int32_t node = dt_subnode(t, cpus, cpu[i]);
+		if (node < 0)
+			continue;
+		if (!dt_setprop_str(t, node, "enable-method", "psci"))
+			return false;
+		n++;
+	}
+	printf("boot64: the armstub answers CPU_ON, enable-method psci on %u cores\n", n);
 	return true;
 }
 
@@ -493,6 +520,14 @@ bool boot64(const char *kernel, const char *dtb, uint32_t dtb_in_mem) {
 #endif
 	static struct boot_cfg cfg;
 	read_config(&cfg);
+	/* arm_freq= (Broadcom's key): the top clock for the governor; the
+	 * Zero 2 W's 1000 MHz cap stays on top of it */
+	if (cfg.arm_freq) {
+		arm_max_mhz = cfg.arm_freq;
+		if (board_type() == BOARD_ZERO2W && arm_max_mhz > 1000u)
+			arm_max_mhz = 1000u;
+		printf("boot64: arm_freq, ARM clock at most %u MHz\n", arm_max_mhz);
+	}
 #if NETBOOT
 	if (g_net && (cfg.tftp_blksize || cfg.tftp_window)) {
 		if (cfg.tftp_blksize)
