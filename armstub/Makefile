@@ -8,7 +8,7 @@ OBJCOPY := $(CROSS_COMPILE)objcopy
 OBJDUMP := $(CROSS_COMPILE)objdump
 LDFLAGS := -nostdlib -nostartfiles -static -Wl,--build-id=none
 
-all: build/armstub8.bin build/smp-test.bin
+all: build/armstub8.bin build/smp-test.bin build/psci-test.bin
 
 build/%.elf: %.S
 	@mkdir -p build
