@@ -29,7 +29,7 @@ static char g_con_buf[4]; /* monitor builds never buffer */
 #endif
 static uint32_t g_con_n, g_con_lost;
 
-static void out(char c) {
+static void emit(char c) {
 	if (g_con == CON_ON || g_force) {
 		uart_putc(c);
 	} else if (g_con == CON_BUFFER) {
@@ -38,6 +38,53 @@ static void out(char c) {
 		else
 			g_con_lost++;
 	}
+}
+
+/*
+ * Time stamps (rof #86): in a release build each line of the boot log
+ * starts with the ms since power-on, "[  3374 ms] ". The system timer
+ * starts at reset, so this is the time since power-on; the format is the
+ * one the Redox side can use too. A stamp is taken when the first
+ * character of the line is printed, also into the buffer, so a buffered
+ * line keeps its own time. Empty lines get none. Monitor builds print
+ * without stamps.
+ */
+#if BOOT
+static bool g_bol = true; /* the next character starts a line */
+
+static void stamp(void) {
+	char b[16];
+	uint32_t ms = timer_us() / 1000u;
+	int i = sizeof b;
+	b[--i] = ' ';
+	b[--i] = ']';
+	b[--i] = 's';
+	b[--i] = 'm';
+	b[--i] = ' ';
+	int digits = 0;
+	do {
+		b[--i] = (char)('0' + ms % 10u);
+		ms /= 10u;
+		digits++;
+	} while (ms);
+	for (; digits < 6; digits++)
+		b[--i] = ' ';
+	b[--i] = '[';
+	for (; i < (int)sizeof b; i++)
+		emit(b[i]);
+}
+#endif
+
+static void out(char c) {
+#if BOOT
+	if (c == '\n') {
+		g_bol = true;
+	} else if (g_bol && c != '\r') {
+		g_bol = false;
+		stamp();
+	}
+#endif
+	emit(c);
 }
 
 void con_buffer(void) {

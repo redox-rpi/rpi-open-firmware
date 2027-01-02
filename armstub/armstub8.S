@@ -9,22 +9,33 @@
  *              as the arm64 Linux boot protocol wants it;
  *   cores 1-3  wait with wfe on their spin-table slot (0xe0, 0xe8, 0xf0)
  *              until the kernel writes an entry address there and sends
- *              sev, then jump to it with x0-x3 = 0.
+ *              sev (or PSCI CPU_ON does it for the kernel), then jump to
+ *              it with x0 = their context word (0 unless CPU_ON set it),
+ *              x1-x3 = 0, in EL2.
  * U-Boot and Linux find the slots through "cpu-release-addr" in the
  * devicetree; core 0's slot (0xd8) is never used.
  *
  * PSCI (rof #40): SMC is on, and an EL3 vector table at 0x800 answers
  * the PSCI 1.0 calls Redox and Linux use to stop or restart the Pi:
  *   PSCI_VERSION   1.0
- *   PSCI_FEATURES  0 for the four calls here, NOT_SUPPORTED otherwise
+ *   PSCI_FEATURES  0 for the calls here, NOT_SUPPORTED otherwise
+ *   CPU_ON         (rof #161, SMC32 and SMC64) start core 1-3 at an entry
+ *                  address in EL2, MMU and caches off, x0 = context_id:
+ *                  the stub writes the context word and the core's
+ *                  spin-table slot and sends sev. ALREADY_ON for core 0
+ *                  and for a core already started, INVALID_PARAMETERS for
+ *                  another MPIDR, INVALID_ADDRESS for entry 0
  *   SYSTEM_OFF     set the halt partition (63) in PM_RSTS and reset through
  *                  the PM watchdog, as Linux does with Broadcom's firmware;
  *                  our bootcode then stays off until GPIO3 goes low
  *   SYSTEM_RESET   reset through the PM watchdog
- * Everything else answers NOT_SUPPORTED: the cores still start through
- * the spin table, not CPU_ON. The word "PSCI" at 0x100 tells our VPU
- * loader that this stub answers PSCI, so it adds a /psci node to the
- * devicetree. The stub is 0xc04 bytes and must stay inside the first
+ * Everything else answers NOT_SUPPORTED. The word "PSCI" at 0x100 tells
+ * our VPU loader that this stub answers PSCI, so it adds a /psci node to
+ * the devicetree; "CPON" at 0x108 that it answers CPU_ON, so the loader
+ * sets the cores' enable-method to "psci". The spin table keeps working
+ * for a devicetree that still says "spin-table".
+ *
+ * The stub is 0xc04 bytes and must stay inside the first
  * 4 KiB, which the devicetree's /memreserve/ keeps from the kernel.
  *
  * Interface: the last 16 bytes are the layout that Broadcom's start.elf
@@ -67,6 +78,11 @@
 #define PSCI_OFF_OFF	8		/* SYSTEM_OFF = PSCI_VERSION + 8 */
 #define PSCI_RESET_OFF	9		/* SYSTEM_RESET */
 #define PSCI_FEAT_OFF	10		/* PSCI_FEATURES */
+#define PSCI_CPU_ON32	0x84000003
+#define PSCI_CPU_ON64	0xc4000003
+#define PSCI_INVALID_PARAMETERS	-2
+#define PSCI_ALREADY_ON	-4
+#define PSCI_INVALID_ADDRESS	-9
 #define EC_SMC64	0x17		/* ESR_EL3.EC: SMC from AArch64 */
 
 /* power management block, BCM2837 (Pi 3, 3B+, Zero 2 W) */
@@ -122,23 +138,16 @@ in_el2:
 
 	adr	x5, spin_cpu0
 	add	x5, x5, x6, lsl #3
+	add	x8, x5, #(cpu_context0 - spin_cpu0)
 	ldr	x7, magic_slot
 1:	wfe
 	ldr	x4, [x5]
 	cbz	x4, 1b
 	cmp	x4, x7
 	b.eq	1b
-	mov	x0, xzr
+	dmb	sy			/* CPU_ON wrote the context first */
+	ldr	x0, [x8]
 	b	boot
-
-primary:
-	ldr	w4, kernel_entry32
-	ldr	w0, dtb_ptr32
-boot:
-	mov	x1, xzr
-	mov	x2, xzr
-	mov	x3, xzr
-	br	x4
 
 	.balign	8
 magic_slot:
@@ -176,6 +185,22 @@ kernel_entry32:
 psci_marker:
 	.ascii	"PSCI"
 	.word	0x10000			/* PSCI 1.0 */
+	.org	0x108
+cpuon_marker:				/* the stub answers CPU_ON */
+	.ascii	"CPON"
+	.org	0x110
+cpu_context0:				/* x0 for each core, set by CPU_ON */
+	.quad	0, 0, 0, 0
+
+/* after the fixed words: the space before 0xd8 is full */
+primary:
+	ldr	w4, kernel_entry32
+	ldr	w0, dtb_ptr32
+boot:
+	mov	x1, xzr
+	mov	x2, xzr
+	mov	x3, xzr
+	br	x4
 
 /*
  * SMC from a lower EL. x0 = function ID, x1 = argument. The result goes
@@ -198,6 +223,16 @@ psci_smc:
 	b.eq	system_reset
 	cmp	w10, #PSCI_FEAT_OFF
 	b.eq	psci_features
+	ldr	w10, =PSCI_CPU_ON64
+	cmp	w0, w10
+	b.eq	cpu_on
+	ldr	w10, =PSCI_CPU_ON32
+	cmp	w0, w10
+	b.ne	not_supported
+	mov	w1, w1			/* SMC32: only the low halves count */
+	mov	w2, w2
+	mov	w3, w3
+	b	cpu_on
 not_supported:
 	mov	x0, #-1			/* NOT_SUPPORTED */
 	eret
@@ -215,8 +250,47 @@ psci_features:				/* x1 = the function asked about */
 	cmp	w10, #PSCI_RESET_OFF
 	b.eq	1f
 	cmp	w10, #PSCI_FEAT_OFF
+	b.eq	1f
+	ldr	w10, =PSCI_CPU_ON64
+	cmp	w1, w10
+	b.eq	1f
+	ldr	w10, =PSCI_CPU_ON32
+	cmp	w1, w10
 	b.ne	not_supported
 1:	mov	x0, xzr
+	eret
+
+/* x1 = target MPIDR, x2 = entry address, x3 = context_id */
+cpu_on:
+	ubfx	x9, x1, #8, #16		/* Aff1, Aff2 */
+	ubfx	x10, x1, #32, #8	/* Aff3 */
+	orr	x9, x9, x10
+	and	x10, x1, #0xff		/* Aff0: the core */
+	cbnz	x9, 3f
+	cmp	x10, #3
+	b.hi	3f
+	cbz	x10, 4f			/* core 0 runs the caller */
+	cbz	x2, 5f
+	adr	x9, spin_cpu0
+	add	x9, x9, x10, lsl #3
+	ldr	x11, [x9]
+	cbz	x11, 2f
+	ldr	x12, magic_slot
+	cmp	x11, x12
+	b.ne	4f			/* started before */
+2:	adr	x11, cpu_context0
+	str	x3, [x11, x10, lsl #3]
+	dsb	sy
+	str	x2, [x9]
+	dsb	sy
+	sev
+	mov	x0, xzr
+	eret
+3:	mov	x0, #PSCI_INVALID_PARAMETERS
+	eret
+4:	mov	x0, #PSCI_ALREADY_ON
+	eret
+5:	mov	x0, #PSCI_INVALID_ADDRESS
 	eret
 
 system_off:

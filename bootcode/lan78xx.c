@@ -212,6 +212,7 @@ bool lan78xx_start(const struct usb_dev *dev, uint32_t link_ms, uint32_t flags) 
 	printf("eth: PHY %04X:%04X, autonegotiation %s (%d), flags %X\n", mdio_read(2) & 0xffff,
 	       mdio_read(3) & 0xffff, flags & ETH_NO_PHY ? "kept from power-on" : "restarted", w, flags);
 	uint32_t t0 = timer_us();
+	g_net_t[NT_LAN] = t0;
 	int bmsr = 0, last = -1;
 	do {
 		if (!(flags & ETH_NO_SLEEP))
@@ -224,6 +225,7 @@ bool lan78xx_start(const struct usb_dev *dev, uint32_t link_ms, uint32_t flags) 
 	                          (BMSR_LSTATUS | BMSR_ANEGCOMPLETE) &&
 	         timer_us() - t0 < link_ms * 1000u);
 	uint32_t ms = (timer_us() - t0) / 1000u;
+	g_net_t[NT_LINK] = timer_us();
 	if (bmsr < 0 || !(bmsr & BMSR_LSTATUS)) {
 		printf("err eth: no link after %u ms (BMSR %04X)\n", ms, bmsr & 0xffff);
 		return false;
