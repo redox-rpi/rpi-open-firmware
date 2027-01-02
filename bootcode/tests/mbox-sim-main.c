@@ -68,6 +68,13 @@ uint32_t thermal_set_arm_mhz(uint32_t mhz) {
 
 /* sdram.c is not linked: the 1 GB split, as before sdram_init() */
 uint32_t g_ram_bytes = 0x40000000u, g_arm_mem = 0x40000000u - VC_MEM;
+/* sdram.c's vc_fb_max() for the RAM size the case sets: 15 MB on 1 GB, 30 MB on 512 MB (gpu_mem=32) */
+uint32_t vc_fb_max(void) {
+	uint32_t end = g_ram_bytes < ARM_VISIBLE_TOP ? g_ram_bytes : ARM_VISIBLE_TOP;
+	if (end > VC_SCRATCH)
+		end = VC_SCRATCH;
+	return end > VC_FB ? end - VC_FB : 0;
+}
 
 int main(void) {
 	*(volatile uint32_t *)0x7e200004u = 2u << 12; /* GPFSEL1: GPIO 14 alt 5 */
@@ -100,7 +107,7 @@ int main(void) {
 
 	/*
 	 * Double buffering (#134): 1920x1080 with a virtual 1920x2160 at
-	 * 32 bit. 1 GB board: 12 MB room, refused, the old virtual size stays.
+	 * 32 bit. 1 GB board: 15 MB room, refused, the old virtual size stays.
 	 * 512 MB board (Zero 2 W): 28 MB room, taken; the offset pans to the
 	 * second half, past it is refused.
 	 */

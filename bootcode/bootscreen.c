@@ -67,7 +67,7 @@ static bool g_arm, g_redox, g_done;
 static struct fb_view g_view;
 static uint32_t g_base_pct, g_redox_n, g_redox_us;
 
-/* the panel's memory, at the start of the VideoCore's part (BS_BASE, set
+/* the panel's memory, at the start of the scratch MB (BS_BASE, set
  * by bs_start() once the SDRAM size is known); tests/bootscreen-sim.sh
  * points it elsewhere first */
 volatile uint8_t *g_bs_fb;
