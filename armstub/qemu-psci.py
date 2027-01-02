@@ -48,6 +48,9 @@ def main():
         fdtput(dtb, "-c", "/psci")
         fdtput(dtb, "-t", "s", "/psci", "compatible", "arm,psci-1.0", "arm,psci-0.2")
         fdtput(dtb, "-t", "s", "/psci", "method", "smc")
+        if stub[0x108:0x10C] == b"CPON":  # as boot64: cores start through CPU_ON
+            for i in range(4):
+                fdtput(dtb, "-t", "s", f"/cpus/cpu@{i}", "enable-method", "psci")
     else:
         print("stub has no PSCI marker at 0x100: no /psci node")
 
@@ -95,6 +98,11 @@ def main():
     ok = wait(rb"redox login: ?$", a.timeout)
     psci = re.search(rb"PSCI (\d+\.\d+) using smc", buf)
     print(f"login prompt: {ok} after {time.monotonic() - t0:.0f} s; kernel PSCI line: {psci.group(0).decode() if psci else 'none'}")
+    cpus = re.search(rb"CPU activation complete: (\d+) CPUs online", buf)
+    cpu_on = len(re.findall(rb"PSCI CPU_ON MPIDR", buf))
+    print(f"CPUs online: {cpus.group(1).decode() if cpus else 'none'}; PSCI CPU_ON calls: {cpu_on}")
+    if stub[0x108:0x10C] == b"CPON" and not (cpus and cpus.group(1) == b"4" and cpu_on == 3):
+        ok = False
     if ok:
         s.sendall(b"root\r"); wait(rb"assword: ?$", 20)
         s.sendall(b"password\r"); wait(rb"# ?$", 30)
