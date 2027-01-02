@@ -22,6 +22,7 @@
  *   diag_axi=1           ours: the sampler also reads the AXI bus counters
  *   arm_freq=MHZ         top ARM clock for the mailbox (the governor), as
  *                        Broadcom's; 600..1400, the Zero 2 W stays at 1000
+ *   core_dvs=0           ours: never change the 3B+ core voltage (#72)
  *   tftp_blksize=N       ours, not Broadcom's: the TFTP block size for the
  *                        files after config.txt in a network boot, 512..65464
  *                        (#120; the build's default is 16384; above
@@ -237,6 +238,12 @@ void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board
 				c->arm_freq = x;
 			else
 				note("arm_freq is not 600..1400: ", v, vn, "");
+		} else if (eq && word_is(k, kn, "core_dvs")) {
+			uint32_t x;
+			if (number(v, vn, &x) && x <= 1)
+				c->core_dvs_off = x == 0;
+			else
+				note("core_dvs is not 0 or 1: ", v, vn, "");
 		} else if (eq && word_is(k, kn, "cmdline")) {
 			copy_word(c->cmdline, sizeof c->cmdline, v, vn, "cmdline");
 		} else if (eq && word_is(k, kn, "dtoverlay")) {

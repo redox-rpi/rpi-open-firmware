@@ -164,10 +164,20 @@ static void arm_clock(void) {
  * The channel is held while PLLB relocks, so the cores just stop for a
  * moment (the generic timer runs from the crystal). If PLLB does not
  * lock, the old setting goes back before the hold is released. A request
- * for the rate in use changes nothing and does not hold the channel. There is no PMIC voltage
- * control yet, so the top rate is capped (arm_max_mhz, monitor "armmax").
+ * for the rate in use changes nothing and does not hold the channel. The top rate is
+ * capped (arm_max_mhz, monitor "armmax").
+ *
+ * On a 3B+ whose PMIC answers (arm_core_dvs, boot64.c), the core voltage
+ * goes up to start.elf's 1.4 GHz value before the clock goes above
+ * 1000 MHz, and back to the power-on 1.2 V after it came down (#72). If
+ * the PMIC write fails, the clock goes to 1000 MHz at most.
  */
 #define ARM_MIN_MHZ 600u
+#define ARM_NOM_MHZ 1000u
+#define CORE_NOM 0xC0u  /* 1.200 V, the PMIC after power-on */
+#define CORE_HIGH 0xD9u /* 1.35625 V, start.elf at 1.4 GHz (Pi test row 409) */
+bool arm_core_dvs;
+static uint32_t g_core = CORE_NOM;
 uint32_t arm_max_mhz = 1200;
 /*
  * The clock the ARM starts at (rof #44): boot64 sets it to the top rate,
@@ -267,6 +277,15 @@ uint32_t arm_set_mhz(uint32_t mhz) {
 		mhz = ARM_MIN_MHZ;
 	if (mhz > arm_max_mhz)
 		mhz = arm_max_mhz;
+	if (arm_core_dvs && mhz > ARM_NOM_MHZ && g_core != CORE_HIGH) {
+		if (pmic_core_set(CORE_HIGH)) {
+			g_core = CORE_HIGH;
+			if (!g_arm_quiet)
+				printf("arm: core 1356 mV\n");
+		} else {
+			mhz = ARM_NOM_MHZ;
+		}
+	}
 	uint32_t div = ARM_DIV;
 	uint32_t vco_khz = mhz * 1000u * div;
 	bool pre = vco_khz > PLLB_MAX_FB_KHZ;
@@ -310,6 +329,11 @@ uint32_t arm_set_mhz(uint32_t mhz) {
 	CM_PLLB = CM_PASSWORD;
 	g_lock_us = lock_us;
 	g_lock_changed = changed;
+	if (g_core != CORE_NOM && arm_khz() <= ARM_NOM_MHZ * 1000u && pmic_core_set(CORE_NOM)) {
+		g_core = CORE_NOM;
+		if (!g_arm_quiet)
+			printf("arm: core 1200 mV\n");
+	}
 	if (g_arm_quiet && locked)
 		return arm_khz();
 	printf("%sarm: clock %u MHz %s (ndiv %u frac %05X%s div %u, %s %u us), CM_LOCK %08X -> %08X, "
