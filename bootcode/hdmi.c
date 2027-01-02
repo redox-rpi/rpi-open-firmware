@@ -305,6 +305,25 @@ static bool dvi_mode(void) {
 	return off && fifo;
 }
 
+/*
+ * Wait for the next frame (#152): until the HDMI frame counter moves, so
+ * the HVS has started a frame, and with it taken the display list
+ * hdmi_fb() wrote last. At most timeout_us, so a stalled or missing
+ * display cannot hold up the mailbox; the display sampler keeps its
+ * period meanwhile. True when a frame came.
+ */
+bool hdmi_wait_frame(uint32_t timeout_us) {
+	if (!g_running)
+		return false;
+	uint32_t f0 = XHD_FRAME_COUNT, t0 = timer_us();
+	while (XHD_FRAME_COUNT == f0) {
+		if (timer_us() - t0 > timeout_us)
+			return false;
+		diag_poll();
+	}
+	return true;
+}
+
 void hdmi_status(void) {
 	if (!(PM_IMAGE & PM_IMAGE_PERIRSTN_SET)) {
 		printf("hdmi: image power domain off, not reading the pixel valve or HD\n");
@@ -401,6 +420,22 @@ bool hdmi_on(uint32_t rgb) {
  * is not running. The new list goes into the slot the HVS is not reading,
  * then DISPLIST1 switches to it; the HVS takes it at the next frame.
  */
+#if FBCHECK
+/* the display list the HVS shows now, and the HVS status (#82) */
+void hdmi_plane_dump(const char *when) {
+	uint32_t slot = XHVS_DISPLIST1 & 0xfffu;
+	printf("fbcheck %s: HVS DISPCTRL %08X DISPSTAT1 %08X DISPBKGND1 %08X list %u:", when, XHVS_DISPCTRL,
+	       XHVS_DISPSTAT1, XHVS_DISPBKGND1, slot);
+	for (uint32_t i = 0; i < HVS_PLANE_WORDS + 1; i++) {
+		uint32_t w = XHVS_DLIST(slot + i);
+		printf(" %08X", w);
+		if (w == XHVS_DLIST_END)
+			break;
+	}
+	printf("\n");
+}
+#endif
+
 void hdmi_fb(const struct fb_view *v) {
 	if (!g_running && !hdmi_on(0x000000))
 		return;

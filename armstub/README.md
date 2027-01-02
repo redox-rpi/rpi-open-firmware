@@ -21,9 +21,11 @@ What it does, in `armstub8.S` (3076 bytes since rof #40; 256 before):
 - **Core 0:** jumps to `kernel_entry32` (default `0x80000`) with
   x0 = `dtb_ptr32`, x1–x3 = 0, as the arm64 Linux boot protocol wants it.
 - **Cores 1–3:** wait with `wfe` on their spin-table slot (`0xe0`, `0xe8`,
-  `0xf0`) until the kernel writes an entry address there and sends `sev`.
-  U-Boot and Linux find the slots through `cpu-release-addr` in the
-  devicetree.
+  `0xf0`) until the kernel writes an entry address there and sends `sev`,
+  or PSCI `CPU_ON` does it for the kernel (see below). They jump to it in
+  EL2 with x0 = their context word at `0x110 + 8 × core` (0 unless
+  `CPU_ON` set it). U-Boot finds the slots through `cpu-release-addr` in
+  the devicetree.
 
 The last 16 bytes use the layout that Broadcom's `start.elf` patches:
 magic `0x5afe570b` at `0xf0`, version at `0xf4`, the devicetree address at
@@ -43,10 +45,11 @@ an SMC handler in EL3:
 | Call | Answer |
 |---|---|
 | `PSCI_VERSION` | 1.0 |
-| `PSCI_FEATURES` | 0 for the four calls in this table, `NOT_SUPPORTED` otherwise |
+| `PSCI_FEATURES` | 0 for the calls in this table, `NOT_SUPPORTED` otherwise |
+| `CPU_ON` (SMC64 `0xc4000003`, SMC32 `0x84000003`, rof #161) | starts core 1–3 at the entry address in EL2, MMU and caches off, x0 = `context_id`; `ALREADY_ON` for core 0 and a core started before, `INVALID_PARAMETERS` for another MPIDR, `INVALID_ADDRESS` for entry 0 |
 | `SYSTEM_OFF` | sets the halt partition (63) in `PM_RSTS`, then a full reset through the PM watchdog |
 | `SYSTEM_RESET` | a full reset through the PM watchdog |
-| anything else | `NOT_SUPPORTED` (cores 1–3 still start through the spin table) |
+| anything else | `NOT_SUPPORTED` |
 
 After `SYSTEM_OFF` our bootcode (and the boot selector) sees the halt
 partition and stays off until GPIO3 (pin 5) goes to ground, as with
@@ -61,6 +64,14 @@ The kernel only uses PSCI when the devicetree has a `/psci` node
 an older stub on the card (`armstub8-redox.bin`) gets no node and the
 kernel falls back to the watchdog for reset, as before.
 
+**Cores through `CPU_ON` (rof #161).** When the stub also carries `CPON`
+at `0x108`, `boot64` sets `enable-method = "psci"` on `cpu@0`–`cpu@3`, and
+Redox (and Linux) start cores 1–3 with `CPU_ON` instead of writing the
+spin table. `CPU_ON` writes the context word, then the core's slot, and
+sends `sev`; the core waits in the same loop as before. So the spin table
+keeps working for a devicetree that still says `spin-table` (Broadcom's
+`start.elf` with this stub, U-Boot) and for a stub without `CPON`.
+
 The stub must stay inside the first 4 KiB: the Broadcom devicetrees keep
 `0x0–0x1000` from the kernel with `/memreserve/`.
 
@@ -73,14 +84,25 @@ initramfs): `PSCI 1.0 using smc conduit from device tree`, 4 CPUs online,
 `-no-reboot`). With the old 256-byte stub the same run shows
 `PSCI SYSTEM_OFF failed: Unavailable` and QEMU stays up. QEMU does not
 keep `PM_RSTS` across the reset, so the halt itself is a Pi test.
+With `CPON` in the stub, the script also sets `enable-method = "psci"` as
+`boot64` does and wants `CPU activation complete: 4 CPUs online` and three
+`PSCI CPU_ON` lines. Result 2026-12-12 (QEMU 10.2.1, redox-rpi main
+kernel8.img): 4 CPUs online through `CPU_ON`, `kstop` ends in the reset.
 
 ## Build and test
 
 ```bash
 cd armstub
-make          # build/armstub8.bin, build/smp-test.bin (aarch64-none-elf GCC
-              # from ../redox-rpi/build-toolchain.sh)
+make          # build/armstub8.bin, build/smp-test.bin, build/psci-test.bin
+              # (aarch64-none-elf GCC from ../redox-rpi/build-toolchain.sh)
 ```
+
+`psci-test.S` is a test kernel for the PSCI answers. Core 0 calls
+`PSCI_VERSION`, `PSCI_FEATURES` and `CPU_ON`'s error cases through SMC,
+then starts cores 1–3 with `CPU_ON` (core 3 with the SMC32 ID and junk in
+the upper halves) and checks the EL and x0 each core got. One line per
+check; the last is `psci test: PASS`. Result in QEMU 2026-12-12: PASS
+(stub loaded at 0, `build/psci-test.bin` at `0x80000`, no devicetree).
 
 `smp-test.S` is a test kernel. Core 0 prints its EL, CNTFRQ and x0, then
 releases cores 1–3 one after the other through the spin table. Each core

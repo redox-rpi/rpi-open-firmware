@@ -38,6 +38,10 @@ void udelay(uint32_t us);
 /* uart.c */
 void uart_init(void);
 void uart_putc(char c);
+/* printf.c: quiet release console until config.txt says uart_2ndstage=1 (rof #86) */
+void con_buffer(void);
+void con_loud(void);
+void con_config(bool verbose);
 int uart_getc_timeout(uint32_t timeout_us);
 
 /* printf.c: no format attribute, because uint32_t is long on VC4 while
@@ -52,7 +56,10 @@ extern enum ram_size g_ram_size;
  * last VC_MEM bytes of the SDRAM (boot screen panel, the ARM's
  * framebuffer). sdram_init() sets both from the size it detects; until
  * then (and in the resim tests) they are the 1 GB values. */
-#define VC_MEM 0x2000000u /* 32 MB */
+#ifndef VC_MEM_MB
+#define VC_MEM_MB 32u /* Makefile VC_MEM_MB= for test builds; config.txt gpu_mem= is #135 */
+#endif
+#define VC_MEM (VC_MEM_MB * 0x100000u)
 extern uint32_t g_ram_bytes, g_arm_mem;
 void sdram_init(void);
 void sdram_size_kept(void); /* SDRAM already up: the size from SD_SB */
@@ -72,7 +79,9 @@ void watchdog_reset(void) __attribute__((noreturn));
 bool arm_start(bool aarch64);
 extern uint32_t arm_max_mhz;
 uint32_t arm_set_mhz(uint32_t mhz);
+extern uint32_t arm_start_mhz; /* the ARM starts at this clock, 0 = 469 MHz (#44) */
 uint32_t arm_khz(void);
+void arm_switch_test(uint32_t lo, uint32_t hi, uint32_t n);
 
 /* sd.c, fat.c (monitor builds): read the SD card and its FAT partition */
 struct sd_card { bool ready, high_capacity, wide; uint32_t mb; char name[6]; };
@@ -117,9 +126,12 @@ struct boot_cfg {
 	char overlay[CFG_OVERLAYS][32];
 	uint32_t n_overlays, unknown_filters;
 	uint32_t diag_period; /* diag_period=US: start the sampler at boot (#66) */
+	bool diag_axi;        /* diag_axi=1: with AXI bus counters */
 	uint32_t arm_freq;    /* arm_freq=MHZ: top ARM clock, 0 = default */
 	bool core_dvs_off;    /* core_dvs=0: never change the core voltage (#72) */
 	uint32_t temp_limit; /* temp_limit= in C, 0 = not set (#108) */
+	bool uart_2ndstage;  /* uart_2ndstage=1: the firmware's boot log on serial (#86) */
+	uint32_t tftp_blksize, tftp_window; /* tftp_blksize=, tftp_window= (#120), 0 = the build's */
 };
 void cfg_defaults(struct boot_cfg *c);
 void cfg_parse(struct boot_cfg *c, const char *txt, uint32_t len, uint32_t board_type, uint32_t lev0, uint32_t lev1);
@@ -138,9 +150,11 @@ uint32_t crc32(const volatile uint8_t *p, uint32_t n);
 extern bool g_mbox_on;
 void mbox_start(void);
 uint32_t board_revision(void); /* OTP row 30, e.g. a020d3 (3B+), 902120 (Zero 2 W) */
+uint32_t board_serial(void);   /* OTP row 28; the MAC address is b8:27:eb + its low 24 bits */
 #define BOARD_TYPE_3BP 0x0du /* board type, bits 4..11 of the revision */
 void mbox_poll(void);
 /* diag.c: display/graphics sampler into a ring buffer for the ARM (#66) */
+#define DIAG_AXI 0x80000000u /* with diag_start's period: AXI bus counters too */
 void diag_start(uint32_t period_us); /* 0 stops */
 void diag_poll(void);
 void diag_dump(uint32_t count);
@@ -154,12 +168,22 @@ uint32_t thermal_flags(void);  /* mailbox tag 0x00030046 */
 uint32_t thermal_set_arm_mhz(uint32_t mhz); /* the OS's rate, returns kHz */
 void thermal_set_limit(uint32_t c); /* temp_limit= in C, 40..85 */
 int32_t thermal_limit_mc(void);   /* mailbox tag 0x0003000a */
+/* rng.c (#90): start the hardware RNG early, so the OS does not wait for it */
+void rng_start(void);
 void mbox_serve(void) __attribute__((noreturn));
 /* monitor: ask for a framebuffer through the real tag path, as U-Boot does */
 bool mbox_fb_test(uint32_t w, uint32_t h, uint32_t depth, uint32_t order, uint32_t *base, uint32_t *pitch);
 
 /* power.c (monitor builds): image and USB power domains, USB PHY */
 bool usb_power_on(void);
+/* network boot steps (#156): timer_us() at the end of each, set where it
+ * ends (power.c, net.c, lan78xx.c), printed by boot64 at "network up" */
+enum { NT_START, NT_POWER, NT_USB, NT_LAN, NT_LINK, NT_DHCP, NT_N };
+extern uint32_t g_net_t[NT_N];
+/* power.c: V3D powered and its performance counters (rof #66, monitor) */
+bool v3d_power_on(void);
+uint32_t v3d_khz(void);
+void v3d_counters(uint32_t first, uint32_t us);
 bool image_domain_on(void);
 
 /* the ARM's framebuffer as the mailbox describes it (mbox.c g_fb) */
@@ -184,6 +208,8 @@ extern bool g_hdmi_log;
 bool hdmi_on(uint32_t rgb);
 void hdmi_fb(const struct fb_view *v); /* show it (v == NULL: background only) */
 void hdmi_status(void);
+void hdmi_plane_dump(const char *when); /* FBCHECK=1 builds (#82) */
+bool hdmi_wait_frame(uint32_t timeout_us); /* next frame started (#152) */
 
 /* bootscreen.c (HDMI=1 builds): title, progress bar and boot steps on HDMI
  * until the ARM shows its own framebuffer (#430). The panel lies at the

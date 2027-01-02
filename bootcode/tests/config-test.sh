@@ -38,6 +38,18 @@ expect "standard card, 3B+" "$t/std.txt" d 0 "kernel=kernel8.img " "initramfs=in
 printf 'kernel=k.img\ntemp_limit=60\n' > "$t/temp.txt"
 expect "temp_limit (#108)" "$t/temp.txt" d 0 "templimit=60 "
 expect "no temp_limit: 0" "$t/std.txt" d 0 "templimit=0 "
+printf 'kernel=k.img\nuart_2ndstage=1\n' > "$t/uart.txt"
+expect "uart_2ndstage=1 (#86)" "$t/uart.txt" d 0 "uart2=1 "
+printf 'uart_2ndstage=0\n' > "$t/uart0.txt"
+expect "uart_2ndstage=0 (#86)" "$t/uart0.txt" d 0 "uart2=0 "
+expect "no uart_2ndstage: quiet" "$t/std.txt" d 0 "uart2=0 "
+printf 'tftp_blksize=11680\ntftp_window=4\n' > "$t/tftp.txt"
+expect "tftp_blksize and tftp_window (#120)" "$t/tftp.txt" d 0 "tftp=11680/4 "
+printf 'tftp_blksize=100\ntftp_window=0\n' > "$t/tftplo.txt"
+expect "tftp keys clamped low" "$t/tftplo.txt" d 0 "tftp=512/1 "
+printf 'tftp_blksize=100000\ntftp_window=500\n' > "$t/tftphi.txt"
+expect "tftp keys clamped high" "$t/tftphi.txt" d 0 "tftp=65464/64 "
+expect "no tftp keys: the build's" "$t/std.txt" d 0 "tftp=0/0 "
 expect "standard card, Zero 2 W" "$t/std.txt" 12 0 "boarddtb=bcm2710-rpi-zero-2-w.dtb" "overlays=disable-bt,mmc "
 printf '' > "$t/empty.txt"
 expect "no config: defaults" "$t/empty.txt" d 0 "kernel=kernel8.img " "initramfs= " "cmdline=cmdline.txt " "overlays= "
@@ -46,11 +58,12 @@ arm_64bit=1
 diag_period=1000
 [pi02]
 diag_period=0x64
+diag_axi=1
 [all]
 C
 expect "diag_period, 3B+" "$t/diag.txt" d 0 "diag=1000 "
-expect "diag_period, Zero 2 W filter" "$t/diag.txt" 12 0 "diag=100 "
-expect "diag_period default off" "$t/empty.txt" d 0 "diag=0 "
+expect "diag_period, Zero 2 W filter" "$t/diag.txt" 12 0 "diag=100 axi=1"
+expect "diag_period default off" "$t/empty.txt" d 0 "diag=0 axi=0"
 printf 'arm_freq=600\n' > "$t/af.txt"
 expect "arm_freq" "$t/af.txt" d 0 "armfreq=600 "
 printf 'arm_freq=2000\n' > "$t/af2.txt"

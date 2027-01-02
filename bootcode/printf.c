@@ -8,15 +8,121 @@
  */
 #include "hw.h"
 
+/*
+ * The serial console of a release boot (rof #86). A release build starts
+ * quiet: what it prints goes into a small buffer until config.txt is read.
+ * With uart_2ndstage=1 there (the key Broadcom's firmware uses for its
+ * own boot log) the buffer goes out and the boot is as verbose as before.
+ * Without it the buffer is dropped and only error lines go out: lines
+ * that start with "err ", and whatever follows con_loud() (a panic, an
+ * exception, a failed boot). An error line before config.txt has been
+ * read sends the buffer and keeps the console on, so a failed boot shows
+ * how it got there. Monitor builds are always verbose.
+ */
+enum { CON_ON, CON_BUFFER, CON_OFF };
+static int g_con = CON_ON;
+static bool g_force; /* this line goes out although the console is off */
+#if BOOT
+static char g_con_buf[3072];
+#else
+static char g_con_buf[4]; /* monitor builds never buffer */
+#endif
+static uint32_t g_con_n, g_con_lost;
+
+static void emit(char c) {
+	if (g_con == CON_ON || g_force) {
+		uart_putc(c);
+	} else if (g_con == CON_BUFFER) {
+		if (g_con_n < sizeof g_con_buf)
+			g_con_buf[g_con_n++] = c;
+		else
+			g_con_lost++;
+	}
+}
+
+/*
+ * Time stamps (rof #86): in a release build each line of the boot log
+ * starts with the ms since power-on, "[  3374 ms] ". The system timer
+ * starts at reset, so this is the time since power-on; the format is the
+ * one the Redox side can use too. A stamp is taken when the first
+ * character of the line is printed, also into the buffer, so a buffered
+ * line keeps its own time. Empty lines get none. Monitor builds print
+ * without stamps.
+ */
+#if BOOT
+static bool g_bol = true; /* the next character starts a line */
+
+static void stamp(void) {
+	char b[16];
+	uint32_t ms = timer_us() / 1000u;
+	int i = sizeof b;
+	b[--i] = ' ';
+	b[--i] = ']';
+	b[--i] = 's';
+	b[--i] = 'm';
+	b[--i] = ' ';
+	int digits = 0;
+	do {
+		b[--i] = (char)('0' + ms % 10u);
+		ms /= 10u;
+		digits++;
+	} while (ms);
+	for (; digits < 6; digits++)
+		b[--i] = ' ';
+	b[--i] = '[';
+	for (; i < (int)sizeof b; i++)
+		emit(b[i]);
+}
+#endif
+
+static void out(char c) {
+#if BOOT
+	if (c == '\n') {
+		g_bol = true;
+	} else if (g_bol && c != '\r') {
+		g_bol = false;
+		stamp();
+	}
+#endif
+	emit(c);
+}
+
+void con_buffer(void) {
+	g_con = CON_BUFFER;
+	g_con_n = g_con_lost = 0;
+}
+
+void con_loud(void) {
+	bool buffered = g_con == CON_BUFFER;
+	g_con = CON_ON;
+	if (!buffered)
+		return;
+	for (uint32_t i = 0; i < g_con_n; i++)
+		uart_putc(g_con_buf[i]);
+	if (g_con_lost)
+		printf("(%u bytes of the boot log did not fit the buffer)\n", g_con_lost);
+}
+
+void con_config(bool verbose) {
+	if (g_con != CON_BUFFER)
+		return;
+	if (verbose) {
+		con_loud();
+	} else {
+		g_con = CON_OFF;
+		g_con_n = 0;
+	}
+}
+
 static int put_str(const char *s, int width, char pad) {
 	int len = 0;
 	for (const char *p = s; *p; p++)
 		len++;
 	int n = 0;
 	for (; width > len; width--, n++)
-		uart_putc(pad);
+		out(pad);
 	for (; *s; s++, n++)
-		uart_putc(*s);
+		out(*s);
 	return n;
 }
 
@@ -31,7 +137,7 @@ static int put_num(uint32_t v, unsigned base, bool upper, bool neg, int width, c
 	} while (v);
 	if (neg) {
 		if (pad == '0') {
-			uart_putc('-');
+			out('-');
 			return 1 + put_str(&buf[i], width - 1, pad);
 		}
 		buf[--i] = '-';
@@ -41,9 +147,16 @@ static int put_num(uint32_t v, unsigned base, bool upper, bool neg, int width, c
 
 int vprintf(const char *fmt, va_list ap) {
 	int n = 0;
+	bool was = g_force;
+	if (fmt[0] == 'e' && fmt[1] == 'r' && fmt[2] == 'r' && fmt[3] == ' ') {
+		if (g_con == CON_BUFFER)
+			con_loud();
+		else
+			g_force = true;
+	}
 	for (; *fmt; fmt++) {
 		if (*fmt != '%') {
-			uart_putc(*fmt);
+			out(*fmt);
 			n++;
 			continue;
 		}
@@ -60,7 +173,7 @@ int vprintf(const char *fmt, va_list ap) {
 			fmt++;
 		switch (*fmt) {
 		case 'c':
-			uart_putc((char)va_arg(ap, int));
+			out((char)va_arg(ap, int));
 			n++;
 			break;
 		case 's': {
@@ -86,17 +199,19 @@ int vprintf(const char *fmt, va_list ap) {
 			n += put_num((uint32_t)va_arg(ap, void *), 16, false, false, 8, '0');
 			break;
 		case '%':
-			uart_putc('%');
+			out('%');
 			n++;
 			break;
 		case 0:
+			g_force = was;
 			return n;
 		default:
-			uart_putc('%');
-			uart_putc(*fmt);
+			out('%');
+			out(*fmt);
 			n += 2;
 		}
 	}
+	g_force = was;
 	return n;
 }
 

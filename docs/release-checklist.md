@@ -8,7 +8,7 @@ is due and approves the tag; nothing here starts a release on its own.
 
 - [ ] The milestone's issues are done or explicitly moved.
 - [ ] The release build (`make BOOT=1 HDMI=1`) has no warnings.
-- [ ] The host tests pass: `bootcode/tests/fdt-test.sh`, `config-test.sh`,
+- [ ] The host tests pass: `bootcode/tests/fdt-test.sh`, `config-test.sh`, `net-test.sh`, `rtl8152-test.sh`,
       `fat-test.sh`, `armstub-header.sh --check`.
 
 ## Release card, on both boards

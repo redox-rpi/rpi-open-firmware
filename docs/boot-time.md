@@ -45,6 +45,35 @@ The firmware's part is the first 0.5 s and the minimal card.
 - **Every firmware Pi test that boots to the login** notes the value in
   its report, so the trend comes from tests we run anyway.
 
+## The card for a measurement
+
+Values are compared only between cards made the same way as the release
+card (#56, #57), so that a change in the number comes from the firmware or
+from Redox, not from a different card. The reference is our own earlier
+release card; a card with Broadcom's firmware is not needed.
+
+The release card is made by `redox-rpi/build-rof-card.sh`. When a newer
+Redox cannot go through the script yet (it needs a redox-rpi change that is
+not on main), the card is made by hand the same way. Its report then says
+what differs. The same way means:
+
+- **Redox:** the board's image with the minimal initfs (redox-rpi#642:
+  the initfs holds only what mounting the root needs, about 10 MiB), for
+  the Zero 2 W `scripts/build-image.sh --zero2w --experiment quiet-boot
+  --no-test-experiments`.
+- **Root:** on the card, not in the initramfs: `scripts/make-sdcard.sh
+  --direct --card-root` (p1 boot, p2 root, p3 data). The firmware then
+  reads only the small initfs. The v0.1.0 value below had the root in a
+  41-48 MiB initramfs and belongs to the earlier series.
+- **`config.txt` and `cmdline.txt`:** `config.txt` as the release card's,
+  with `gpu_mem=16` and `boot_title=...`; `cmdline.txt` is
+  `quiet RPI_FB=1280x720` followed by the root's `REDOXFS_UUID=...` and
+  `REDOXFS_BLOCK=...` words.
+- **Firmware files:** only our `bootcode.bin` on the FAT, no `start*.elf`
+  or `fixup*.dat`.
+- **Firmware:** our release build (`BOOT=1 HDMI=1`), with its banner in the
+  report.
+
 ## Values so far
 
 | Date | Board, card | Firmware | Boot ROM | Firmware → login | **Power-on → login** | Test |
@@ -53,6 +82,7 @@ The firmware's part is the first 0.5 s and the minimal card.
 | 2026-11-17 | 3B+, the same, SD at 50 MHz (PR #45) | + high speed | about 0.31 s | 10.96 s | **about 11.3 s** | 473 |
 | 2026-11-18 | Zero 2 W, standard direct card (248 MB initramfs, not minimal) | `cfg-20261117c` | 1.01 s | 30.83 s | **about 31.8 s** | 492 |
 | 2026-11-18 | Zero 2 W, the same card, SD at 50 MHz (initramfs 22.6 MB/s) | `psci-20261118b` (PR #55 on `direct-boot-31`) | 1.37 s | 20.06 s | **about 21.4 s** | 505 |
+| 2026-11-22 | 3B+, release card v0.1.0-rc3 (minimal Redox, quiet boot) | `v0.1.0-rc3-d391b09` | not noted | 12.55–12.75 s | **about 13 s** | 577 |
 
 The Zero's value is for the full standard card. Of it, 22.5 s goes to
 reading the 248 MB initramfs. The minimal release card (#56) is the big
